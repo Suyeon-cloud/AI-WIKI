@@ -4,6 +4,8 @@
  * - 글자 수는 공백 포함으로 세되, 연속된 공백·줄바꿈은 1자로 본다 → 공백만 늘려서는 기준을 채울 수 없다.
  * - 저장·열람·수정은 제한하지 않는다 (실행할 때만 확인).
  */
+import { textHash } from './fulltext';
+
 export const VIEW_MIN_CHARS = 4000;
 export const VIEW_RECOMMENDED = [4000, 5000] as const;
 
@@ -16,6 +18,15 @@ export const VIEW_GUIDE: { title: string; hint: string }[] = [
   { title: '연구 방법', hint: '자료 수집·분석 방법, 개발·검증 절차' },
   { title: '차별성', hint: '선행연구와 비교해 이 연구만의 관점·기여' },
 ];
+
+/** 결과에 남기는 관점 지문 (공백 차이는 무시) */
+export const viewHash = (s: string | undefined) => textHash((s ?? '').trim().replace(/\s+/g, ' '));
+
+/** 결과가 어느 관점 기준인지: 현재 관점 / 이전 관점 / 기록 없음(이 기능 이전 결과) */
+export type ViewState = 'current' | 'stale' | 'unknown';
+export const viewState = (recorded: string | undefined, currentView: string | undefined): ViewState =>
+  !recorded ? 'unknown' : recorded === viewHash(currentView) ? 'current' : 'stale';
+export const VIEW_STATE_LABEL: Record<ViewState, string> = { current: '현재 관점 기준', stale: '이전 관점 기준', unknown: '관점 기록 없음' };
 
 /** 기준 글자 수: 앞뒤 공백 제거, 연속 공백·줄바꿈은 1자 */
 export const viewChars = (s: string | undefined) => (s ?? '').trim().replace(/\s+/g, ' ').length;

@@ -1,3 +1,4 @@
+import { VIEW_STATE_LABEL, viewState } from '../lib/base-view';
 import { useState } from 'react';
 import type { AiOutput, AiOutputKind } from '../types';
 import { useStore, useProject } from '../store';
@@ -57,6 +58,12 @@ export function OutputView({ o, onClose }: { o: AiOutput; onClose: () => void })
 }
 
 /** 프로젝트의 AI 결과물 목록 (라이브러리와 분리 보관) */
+/** 결과물이 어느 기본 관점 기준인지 (자동으로 다시 만들지 않는다) */
+function ViewTag({ hash, current }: { hash?: string; current?: string }) {
+  const s = viewState(hash, current);
+  return <span className={s === 'current' ? 'ok-tag' : s === 'stale' ? 'warn-tag' : 'chip chip-muted'}>{VIEW_STATE_LABEL[s]}</span>;
+}
+
 export function OutputList({ kinds, title = 'AI 결과물 보관함' }: { kinds?: AiOutputKind[]; title?: string }) {
   const { dispatch, toast } = useStore();
   const { project, outputs } = useProject();
@@ -76,7 +83,8 @@ export function OutputList({ kinds, title = 'AI 결과물 보관함' }: { kinds?
             <li key={o.id}>
               <div className="output-main" onClick={() => setView(o)}>
                 <span className="chip">{o.kind}</span>
-                <b>{o.title}</b>
+                <b>{o.title}</b>{' '}
+                <ViewTag hash={o.viewHash} current={project?.defaultView} />
                 <span className="muted small">
                   {time(o.createdAt)} · 근거 자료 {o.materialIds.length}건 {o.driveSyncedAt && '· Drive 저장됨'} {o.obsidianPath && '· Obsidian 저장됨'}
                 </span>

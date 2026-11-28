@@ -38,6 +38,7 @@ export interface Analysis {
   evidence?: AnalysisEvidence[]; // 원문 근거 인용 (로컬에서 원문 일치 확인)
   usage?: { inputTokens: number; outputTokens: number; costUsd: number };
   sources?: { hash: string; sectionIds: string[] }; // 분석에 실제로 보낸 원문 절 (원문 해시 기준)
+  viewHash?: string; // 분석할 때 쓴 프로젝트 기본 관점의 지문 (없으면 기록 이전 결과)
   // v5: 사용자 수정본 (AI 원본 필드는 그대로 두고 따로 저장)
   edits?: AnalysisEdits;
   editedAt?: string;
@@ -109,6 +110,42 @@ export interface Material {
   abstract?: string; // 초록 (논문 PDF·KCI 검색 등에서 얻음)
   fulltext?: FullTextInfo; // 등록한 PDF 원문의 요약 정보 (원문 텍스트는 자료 JSON에 넣지 않음)
   importedFrom?: 'KCI PDF' | 'KCI Open API' | 'PDF' | 'Google Drive' | 'Obsidian' | '직접 입력';
+  // ── 자료 자동 분류 (AI 최초 판단과 연구자 최종 판단을 따로 보관) ──
+  triage?: MaterialTriage;
+}
+
+export const TRIAGE_TIERS = ['핵심', '보조', '관련성 낮음', '판단 보류'] as const;
+export type TriageTier = (typeof TRIAGE_TIERS)[number];
+/** 판단 보류 이유: 자료 정보가 부족해서인지, 정보는 있지만 판단이 애매해서인지 */
+export const HOLD_REASONS = ['정보 부족', '판단 애매'] as const;
+export type HoldReason = (typeof HOLD_REASONS)[number];
+export type TriageBasis = 'analysis' | 'abstract' | 'content' | 'title';
+
+/** AI(또는 AI 없이 사전 분류)의 최초 판단 — 연구자가 고쳐도 그대로 남긴다 */
+export interface TriageAi {
+  tier: TriageTier;
+  score: number; // 0~100
+  topics: string[];
+  reason: string;
+  holdReason?: HoldReason;
+  basis: TriageBasis; // 판단에 쓴 정보
+  pre?: boolean; // AI를 부르지 않고 정보 부족으로 사전 분류
+  key: string; // 재사용 판단용 지문 (자료 내용·주제 목록·관점·모델·버전)
+  viewHash: string;
+  model?: string;
+  at: string;
+}
+/** 연구자의 최종 판단 */
+export interface TriageFinal {
+  tier: TriageTier;
+  topics: string[];
+  selected: boolean; // 논문에 쓸 자료로 최종 선택
+  note?: string;
+  at: string;
+}
+export interface MaterialTriage {
+  ai?: TriageAi;
+  final?: TriageFinal;
 }
 
 /** 참고문헌 자료 유형 */
@@ -194,6 +231,8 @@ export interface Project {
   driveCreatedAt?: string;
   obsidianPath?: string;
   obsidianCreatedAt?: string;
+  /** 자료 자동 분류에 쓰는 주제 목록 (연구자가 고칠 수 있음) */
+  triageTopics?: string[];
 }
 export const PROJECT_STATUSES = ['진행 중', '집필 중', '완료', '보류'] as const;
 export type ProjectStatus = (typeof PROJECT_STATUSES)[number];
@@ -223,6 +262,7 @@ export interface AiOutput {
   model: string;
   content: string; // Markdown
   materialIds: string[]; // 근거로 쓴 자료
+  viewHash?: string; // 만들 때 쓴 프로젝트 기본 관점의 지문
   driveFileId?: string;
   driveSyncedAt?: string;
   obsidianPath?: string;

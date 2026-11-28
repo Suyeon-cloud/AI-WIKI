@@ -2,6 +2,7 @@
  * v3 데이터: 연구 프로젝트 · 프로젝트 이력 · AI 산출물 · 학위논문 집필 상태의 생성·정규화.
  * 저장 데이터·백업 파일에서 읽은 값을 검증해 쓰며, 알 수 없는 값은 버리고 기본값을 사용한다.
  */
+import { normTopics } from './triage';
 import { withEdits } from './analysis-edits';
 import {
   AI_OUTPUT_KINDS,
@@ -75,6 +76,7 @@ export function normalizeProject(x: unknown): Project | null {
     driveCreatedAt: isoDate(x.driveCreatedAt),
     obsidianPath: nonEmpty(x.obsidianPath),
     obsidianCreatedAt: isoDate(x.obsidianCreatedAt),
+    triageTopics: normTopics(x.triageTopics),
   });
 }
 
@@ -102,6 +104,7 @@ export function normalizeAiOutput(x: unknown): AiOutput | null {
     model: str(x.model) ?? '',
     content: x.content,
     materialIds: strArr(x.materialIds),
+    viewHash: nonEmpty(x.viewHash),
     driveFileId: nonEmpty(x.driveFileId),
     driveSyncedAt: isoDate(x.driveSyncedAt),
     obsidianPath: nonEmpty(x.obsidianPath),

@@ -4,7 +4,7 @@ import { useStore, useProject } from '../store';
 import SKILL_MD from '../../.claude/skills/hufs-thesis-writing/SKILL.md?raw';
 import JOURNAL_SKILL_MD from '../../.claude/skills/journal-article-writing/SKILL.md?raw';
 import { AiError, aiModelLabel, aiWritingModel, generate } from '../lib/ai';
-import { viewBlockReason } from '../lib/base-view';
+import { viewBlockReason, viewHash } from '../lib/base-view';
 import { authUser } from '../lib/auth';
 import { loadCost, usageCost, usd } from '../lib/ai-cost';
 import { estimateTokens, queryTerms, type FullTextDoc } from '../lib/fulltext';
@@ -158,7 +158,7 @@ export function Writing() {
       setActive(null);
       dispatch({
         type: 'addOutput',
-        output: { id: uid(), projectId: project!.id, kind: '목차 제안', title: `목차 제안 — ${title}`, createdAt: new Date().toISOString(), model, content: `${data.chapters.map((c) => `## ${c.title}\n${c.sections.map((s) => `- ${s}`).join('\n')}`).join('\n\n')}\n\n## 구성 이유\n${data.rationale}`, materialIds: basis.map((m) => m.id) },
+        output: { viewHash: viewHash(project!.defaultView), id: uid(), projectId: project!.id, kind: '목차 제안', title: `목차 제안 — ${title}`, createdAt: new Date().toISOString(), model, content: `${data.chapters.map((c) => `## ${c.title}\n${c.sections.map((s) => `- ${s}`).join('\n')}`).join('\n\n')}\n\n## 구성 이유\n${data.rationale}`, materialIds: basis.map((m) => m.id) },
       });
       toast('AI가 목차를 제안했습니다. 지도교수와 협의한 목차로 고쳐 쓰세요.');
     } catch (e) {
@@ -206,7 +206,7 @@ ${others ? `[이미 쓴 다른 장 (앞부분)]\n${others}\n` : ''}
       setTodo((x) => ({ ...x, [c.id]: data.todo }));
       dispatch({
         type: 'addOutput',
-        output: { id: uid(), projectId: project!.id, kind: '집필 초안', title: `${c.title} 초안`, createdAt: new Date().toISOString(), model, content: `# ${c.title}\n\n${data.text}${data.todo.length ? `\n\n## 연구자 확인 사항\n${data.todo.map((x) => `- ${x}`).join('\n')}` : ''}`, materialIds: data.citedIds },
+        output: { viewHash: viewHash(project!.defaultView), id: uid(), projectId: project!.id, kind: '집필 초안', title: `${c.title} 초안`, createdAt: new Date().toISOString(), model, content: `# ${c.title}\n\n${data.text}${data.todo.length ? `\n\n## 연구자 확인 사항\n${data.todo.map((x) => `- ${x}`).join('\n')}` : ''}`, materialIds: data.citedIds },
       });
       dispatch({ type: 'log', event: { projectId: project!.id, kind: '집필', text: `AI가 '${c.title}' 초안을 작성했습니다.` } });
       return true;
@@ -284,6 +284,7 @@ ${others ? `[이미 쓴 다른 장 (앞부분)]\n${others}\n` : ''}
       title: `${name}`,
       createdAt: new Date().toISOString(),
       model: aiModelLabel(aiWritingModel()),
+      viewHash: viewHash(project!.defaultView),
       content: `# ${title}\n\n${t!.chapters.map((c) => `## ${c.title}\n\n${c.text}`).join('\n\n')}\n\n## 참고문헌\n${refs.map((m) => `- ${refLine(m)}`).join('\n')}`,
       materialIds: basis.map((m) => m.id),
     };

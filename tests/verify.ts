@@ -16,8 +16,10 @@ import { CORRUPT_PREFIX, LEGACY_KEY_V1, STORAGE_KEY, loadState, saveState, type 
 import { DEFAULT_WRITING, SAMPLE_MATERIALS } from '../src/data/sample';
 import { nextRecoveryAcks, recoveryAckKey, recoveryKey, visibleRecovery, type RecoveryCopy } from '../src/lib/idb-store';
 import { checkCitations, extractCitations, matchCitation } from '../src/lib/cite-check';
-import { normalizeEvent, normalizeProject, normalizeThesis } from '../src/lib/projects';
-import { checkView, viewBlockReason } from '../src/lib/base-view';
+import { normalizeAiOutput, normalizeEvent, normalizeProject, normalizeThesis } from '../src/lib/projects';
+import { checkView, viewBlockReason, viewHash, viewState } from '../src/lib/base-view';
+import { TRIAGE_BATCH, TRIAGE_BATCH_INPUT_TOKENS, effectiveTriage, parseTriageBatch, planTriage, runTriage, triageSource, triageViewState, withAiTriage, withFinalTriage, withoutFinalTriage, type TriageGenerate } from '../src/lib/triage';
+import type { TriageAi } from '../src/types';
 import { applySaveRecord, changedProjects, eventLabel, formatSave, MAX_EVENTS, parseSave, recordSaves, type SaveChange } from '../src/lib/project-history';
 import { SaveLoop } from '../src/lib/save-loop';
 import { analyzeTemplate, TEMPLATE_LIMITS, TemplateError, toHwpxTemplate } from '../src/lib/hwpx-template';
@@ -28,7 +30,7 @@ import { TranscriptError, buildTranscriptNote, dedupeCues, formatTime, groupSegm
 import { joinItems } from '../src/lib/pdf-text';
 import { editedKeys, isEmptyValue, latestEdited, normEdits, originalOf, revertEdit, setEdit, withEdits } from '../src/lib/analysis-edits';
 import { assessQuality, buildFullText, docHash, evidenceMarkdown, evidenceMatch, fixChapterLine, manualSelection, roleOf, sectionsInPages, structureWarnings, estimateTokens, fullTextMeta, queryTerms, sectionsBlock, selectSections, validDoc, verifyEvidence } from '../src/lib/fulltext';
-import { costUsd, estimate, normCost, usageCost } from '../src/lib/ai-cost';
+import { DEFAULT_COST, costUsd, estimate, normCost, usageCost } from '../src/lib/ai-cost';
 import { thesisContext } from '../src/lib/prompts';
 import { PAPER_MAX_TOKENS, autoSectionIds, cacheHit, collectionRequest, compactBlock, finishPaper, paperCacheKey, paperRequest, writingEvidence } from '../src/lib/paper-analysis';
 import { planTranscriptEnrich, summarizeTranscript, transcriptPatch, type YtField } from '../src/lib/yt-enrich';
@@ -1469,6 +1471,107 @@ async function fulltextTests() {
   const vb = (view: string) => ({ topic: '주제', keywords: ['k'], view });
   ok(paperCacheKey(plain, 'abstract', 'claude-haiku-5-5', vb(kChars(4000))) === paperCacheKey(plain, 'abstract', 'claude-haiku-5-5', vb(kChars(4000))), '같은 관점이면 분석 캐시 재사용 (키 동일)');
   ok(paperCacheKey(plain, 'abstract', 'claude-haiku-5-5', vb(kChars(4000))) !== paperCacheKey(plain, 'abstract', 'claude-haiku-5-5', vb(kChars(4001))), '관점이 바뀌면 다른 분석으로 구분 (자동 재분석은 하지 않음)');
+
+  {
+  section('17-12. 저장된 기본 관점 · 관점 지문 기록');
+  const viewA = '가'.repeat(4100);
+  const viewB = '나'.repeat(4100);
+  ok(viewHash(viewA) === viewHash(`  ${viewA}  `) && viewHash(viewA) !== viewHash(viewB), '관점 지문: 앞뒤 공백 무시, 내용이 다르면 다름');
+  eq([viewState(viewHash(viewA), viewA), viewState(viewHash(viewA), viewB), viewState(undefined, viewA)], ['current', 'stale', 'unknown'], '현재 관점 기준 · 이전 관점 기준 · 기록 없음(기존 결과)');
+  const fpA = finishPaper({ data: { summary: 's', topic: 't', keywords: [], relevance: 4, rationale: 'r', connection: 'c', insights: [] } as never, basis: 'abstract', scope: '초록', model: 'claude-haiku-5-5', cacheKey: null, viewHash: viewHash(viewA) });
+  ok(fpA.viewHash === viewHash(viewA), '논문 분석 결과에 관점 지문 기록');
+  const fpBack = normalizeMaterial(JSON.parse(JSON.stringify({ id: 'vh', title: 't', sourceType: 'PDF', createdAt: '2026-01-01T00:00:00.000Z', analysis: fpA })))!;
+  ok(fpBack.analysis?.viewHash === viewHash(viewA), '관점 지문은 저장·복원 후에도 유지');
+  ok(normalizeMaterial({ id: 'old2', title: 't', sourceType: 'PDF', createdAt: '2026-01-01T00:00:00.000Z', analysis: aiA })!.analysis?.viewHash === undefined, '기존 분석(지문 없음)은 그대로 → 관점 기록 없음으로 구분');
+  const out = normalizeAiOutput({ id: 'o1', projectId: 'p1', kind: '집필 초안', title: 'x', createdAt: '2026-01-01T00:00:00.000Z', model: 'm', content: 'c', materialIds: [], viewHash: viewHash(viewA) })!;
+  ok(out.viewHash === viewHash(viewA) && normalizeAiOutput({ id: 'o2', projectId: 'p1', kind: '집필 초안', title: 'x', createdAt: '2026-01-01T00:00:00.000Z', model: 'm', content: 'c', materialIds: [] })!.viewHash === undefined, 'AI 결과물(집필·분석 기록)도 지문 저장, 기존 결과물은 기록 없음');
+
+  section('17-13. 자료 자동 분류: 저장 구조 · 사전 분류 · 재사용 · 가짜 응답 · 잘못된 응답');
+  const tp = normalizeProject({ id: 'tp', name: '분류 프로젝트', topic: 'AI 미디어 큐레이션', keywords: ['AI', '큐레이션'], overview: '개요', defaultView: viewA, triageTopics: ['  이미지  ', '오디오', '이미지', '', 3, '영상'], createdAt: '2026-01-01T00:00:00.000Z' })!;
+  eq(tp.triageTopics, ['이미지', '오디오', '영상'], '분류 주제 목록 정리 (공백·중복·잘못된 값 제거)');
+  ok(normalizeProject({ id: 'np', name: '기존 프로젝트', createdAt: '2026-01-01T00:00:00.000Z' })!.triageTopics === undefined, '기존 프로젝트는 분류 주제 없음 그대로');
+  const longAbs = '이 연구는 AI 이미지 큐레이션을 한중 언어문화 교육에 적용한 사례를 분석한다. '.repeat(3);
+  const mk = (id: string, extra: Record<string, unknown> = {}) => normalizeMaterial({ id, title: `자료 ${id}`, sourceType: 'PDF', createdAt: '2026-01-01T00:00:00.000Z', keywords: ['AI'], ...extra })!;
+  const tms = [mk('t0', { abstract: longAbs }), mk('t1', { abstract: longAbs + '1' }), mk('t2'), mk('t3', { abstract: '짧음' }), mk('t4', { analysis: { ...aiA, summary: '분석 요약 '.repeat(20) } })];
+  eq(tms.map((m) => triageSource(m).basis), ['abstract', 'abstract', 'title', 'title', 'analysis'], '판단 근거: 분석 > 초록 > 본문 > 제목만 (짧은 초록은 정보 부족)');
+  ok(triageSource(normalizeMaterial({ ...tms[4], analysis: setEdit(tms[4].analysis!, 'summary', '수정한 요약 '.repeat(10)) })!).text.includes('수정한 요약'), '기존 분석은 연구자 수정본 기준');
+  const plan1 = planTriage(tms, tp, 'claude-haiku-5-5', DEFAULT_COST);
+  eq([...plan1.pre.keys()], ['t2', 't3'], '제목만·짧은 초록 자료는 AI 없이 판단 보류(정보 부족)');
+  ok([...plan1.pre.values()].every((a) => a.tier === '판단 보류' && a.holdReason === '정보 부족' && a.pre), '사전 분류 = 판단 보류 · 정보 부족');
+  eq(plan1.batches.flat().map((b) => b.id), ['t0', 't1', 't4'], 'AI에는 정보가 있는 자료만');
+  const manual = plan1.calls.reduce((n, c) => n + costUsd('claude-haiku-5-5', c.inputTokens, c.maxOutputTokens), 0);
+  ok(plan1.estimate.calls === plan1.batches.length && Math.abs(plan1.estimate.maxUsd - manual) < 1e-12 && plan1.estimate.inputTokens > estimateTokens(viewA), '비용: 묶음별 실제 프롬프트 길이 × 모델 단가 (기본 관점 포함)');
+  const sonnet = planTriage(tms, tp, 'claude-sonnet-5-5', DEFAULT_COST);
+  ok(sonnet.estimate.maxUsd > plan1.estimate.maxUsd * 10, '모델별 단가 반영 (Sonnet이 Haiku보다 비쌈)');
+  const many = Array.from({ length: 45 }, (_, i) => mk(`m${i}`, { abstract: longAbs + i }));
+  const planMany = planTriage(many, tp, 'claude-haiku-5-5', DEFAULT_COST);
+  ok(planMany.batches.length === 3 && planMany.batches.every((b) => b.length <= TRIAGE_BATCH) && planMany.calls.every((c) => c.inputTokens <= TRIAGE_BATCH_INPUT_TOKENS + 2000), `묶음 크기 제한 (45건 → ${planMany.batches.map((b) => b.length).join('+')})`);
+
+  // 가짜 AI 응답
+  const calls: string[] = [];
+  const fakeGen = (fn: (items: string[]) => unknown): TriageGenerate => async (o) => {
+    calls.push(o.content.slice(0, 10));
+    const n = (o.content.match(/<자료 id="/g) ?? []).length;
+    return { data: fn(Array.from({ length: n }, (_, i) => String(i))), model: o.model };
+  };
+  const good = fakeGen((ids) => ({ results: ids.map((id) => ({ id, tier: id === '0' ? '핵심' : '보조', score: id === '0' ? 85 : 55, topics: ['이미지', '없는주제'], reason: '근거 문장', holdReason: '' })) }));
+  const saved = new Map(tms.map((m) => [m.id, m]));
+  const save = (id: string, ai: TriageAi) => saved.set(id, { ...saved.get(id)!, triage: withAiTriage(saved.get(id)!, ai) });
+  plan1.pre.forEach((a, id) => save(id, a));
+  const r1 = await runTriage(tp, plan1, { model: 'claude-haiku-5-5', generate: good, onBatch: (x) => x.results.forEach((a, id) => save(id, a)) });
+  ok(r1.completed && calls.length === 1, '가짜 응답으로 1회 호출 · 완료');
+  const t0 = saved.get('t0')!.triage!.ai!;
+  ok(t0.tier === '핵심' && t0.score === 85 && t0.topics.join() === '이미지' && t0.reason === '근거 문장' && t0.viewHash === viewHash(viewA), '분류·점수·근거 저장, 목록에 없는 주제는 버림');
+  // 저장·복원
+  const restored = tms.map((m) => normalizeMaterial(JSON.parse(JSON.stringify(saved.get(m.id))))!);
+  ok(restored.every((m) => JSON.stringify(m.triage) === JSON.stringify(saved.get(m.id)!.triage)), '분류 결과 저장·복원 후 동일');
+  // 재사용
+  const plan2 = planTriage(restored, tp, 'claude-haiku-5-5', DEFAULT_COST);
+  ok(plan2.batches.length === 0 && plan2.reused.length === 5 && plan2.estimate.calls === 0, '같은 자료·기준·모델이면 다시 부르지 않음 (5건 재사용, 비용 0)');
+  const changed = [...restored.slice(0, 4), normalizeMaterial({ ...restored[4], abstract: longAbs + '추가' })!];
+  ok(planTriage([restored[0], normalizeMaterial({ ...restored[1], abstract: longAbs + '변경' })!], tp, 'claude-haiku-5-5', DEFAULT_COST).batches.flat().map((b) => b.id).join() === 't1', '내용이 바뀐 자료만 다시 판단');
+  ok(changed.length === 5 && planTriage(restored, { ...tp, defaultView: viewB }, 'claude-haiku-5-5', DEFAULT_COST).reused.length === 0, '기본 관점이 바뀌면 재사용하지 않음 (실행은 연구자가 직접)');
+  ok(triageViewState(restored[0], { ...tp, defaultView: viewB }) === 'stale' && triageViewState(restored[0], tp) === 'current', '이전 관점 기준 판단 표시용 상태');
+  // 연구자 최종 판단 분리
+  const fin = normalizeMaterial({ ...restored[0], triage: withFinalTriage(restored[0], { tier: '보조', topics: ['오디오'], selected: true, note: '직접 판단' }) })!;
+  ok(fin.triage!.ai!.tier === '핵심' && fin.triage!.final!.tier === '보조' && fin.triage!.final!.selected, 'AI 최초 판단과 연구자 최종 판단을 따로 보관');
+  eq(effectiveTriage(fin), { tier: '보조', topics: ['오디오'], selected: true, by: '연구자' }, '화면 값은 연구자 판단 우선');
+  const finPlan = planTriage([fin], { ...tp, defaultView: viewB }, 'claude-haiku-5-5', DEFAULT_COST);
+  ok(finPlan.finalized.join() === 't0' && finPlan.batches.length === 0, '연구자가 확정한 자료는 다시 판단하지 않음');
+  ok(withAiTriage(fin, { ...t0, tier: '관련성 낮음' }).final!.tier === '보조', 'AI 판단을 새로 넣어도 연구자 판단은 유지');
+  ok(withoutFinalTriage(fin)!.ai!.tier === '핵심' && withoutFinalTriage(fin)!.final === undefined, '연구자 판단을 지우면 AI 판단으로 돌아감');
+  // 잘못된 응답
+  const items = plan1.batches[0];
+  ok(parseTriageBatch(null, items, tp, 'm').failed.length === 3 && parseTriageBatch({ results: 'x' }, items, tp, 'm').failed.length === 3, 'results 없음 → 모두 저장하지 않음');
+  const bad = parseTriageBatch({ results: [
+    { id: '0', tier: '최고', score: 90, topics: [], reason: 'r', holdReason: '' },
+    { id: '1', tier: '보조', score: 'NaN', topics: [], reason: 'r', holdReason: '' },
+    { id: '9', tier: '보조', score: 50, topics: [], reason: 'r', holdReason: '' },
+    { id: '2', tier: '판단 보류', score: 250, topics: 'x', reason: '  근거  ', holdReason: '???' },
+    { id: '2', tier: '핵심', score: 99, topics: [], reason: 'dup', holdReason: '' },
+  ] }, items, tp, 'm');
+  ok(bad.results.size === 1 && bad.failed.join() === 't0,t1' && bad.problems.length === 4, '잘못된 분류·점수·없는 id·중복은 버리고 다음 실행 때 다시 판단');
+  const ok2 = bad.results.get('t4')!;
+  ok(ok2.score === 100 && ok2.holdReason === '판단 애매' && ok2.topics.length === 0 && ok2.reason === '근거', '점수 0~100 보정, 판단 보류 이유 기본값(판단 애매), 근거 공백 정리');
+  ok(parseTriageBatch({ results: [{ id: '0', tier: '판단 보류', score: 10, topics: [], reason: '초록이 너무 짧음', holdReason: '정보 부족' }] }, items, tp, 'm').results.get('t0')!.holdReason === '정보 부족', 'AI가 판단한 정보 부족과 판단 애매 구분');
+  // 중단·오류·재개
+  let n = 0;
+  const flaky: TriageGenerate = async (o) => { n++; if (n === 2) throw new Error('네트워크 오류'); return good(o); };
+  const store2 = new Map(many.map((m) => [m.id, m]));
+  const r2 = await runTriage(tp, planMany, { model: 'claude-haiku-5-5', generate: flaky, onBatch: (x) => x.results.forEach((a, id) => store2.set(id, { ...store2.get(id)!, triage: withAiTriage(store2.get(id)!, a) })) });
+  ok(!r2.completed && r2.doneBatches === 1 && r2.error === '네트워크 오류', '오류가 나면 그 묶음에서 멈추고 이유를 돌려줌');
+  const resume = planTriage([...store2.values()], tp, 'claude-haiku-5-5', DEFAULT_COST);
+  ok(resume.reused.length === planMany.batches[0].length && resume.batches.flat().length === 45 - planMany.batches[0].length, '재개: 저장된 묶음은 재사용, 남은 자료만 다시 계획');
+  const ac = new AbortController();
+  ac.abort();
+  const r3 = await runTriage(tp, resume, { model: 'claude-haiku-5-5', generate: good, onBatch: () => undefined, signal: ac.signal });
+  ok(!r3.completed && r3.doneBatches === 0 && r3.error!.includes('중단'), '중단하면 호출하지 않고 멈춤');
+  const before = calls.length;
+  const r4 = await runTriage({ ...tp, defaultView: '짧은 관점' }, planMany, { model: 'claude-haiku-5-5', generate: good, onBatch: () => undefined });
+  ok(!r4.completed && calls.length === before && r4.error!.includes('4,000자') && planTriage(tms, { ...tp, defaultView: '' }, 'claude-haiku-5-5', DEFAULT_COST).blocked !== null, '기본 관점 4,000자 미달이면 AI 호출 없이 차단');
+  ok(normalizeMaterial({ id: 'bt', title: 't', sourceType: 'PDF', createdAt: '2026-01-01T00:00:00.000Z', triage: { ai: { tier: '이상', score: 1 }, final: { tier: '핵심' } } })!.triage === undefined, '형식이 잘못된 분류 기록은 버림 (자료 자체는 유지)');
+  ok(normalizeMaterial({ id: 'nt', title: 't', sourceType: 'PDF', createdAt: '2026-01-01T00:00:00.000Z' })!.triage === undefined, '기존 자료(분류 없음)는 그대로');
+  }
   const noLim = { ...aiA, limitations: undefined, citationCandidate: '' };
   ok(isEmptyValue(originalOf(noLim, 'limitations')) && isEmptyValue(originalOf(noLim, 'citationCandidate')), 'AI 결과가 빈 항목 감지');
   const filled = setEdit(setEdit(noLim, 'limitations', '표본이 작다'), 'citationCandidate', '조아라(2026)');

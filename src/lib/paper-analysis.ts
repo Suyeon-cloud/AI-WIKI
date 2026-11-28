@@ -129,6 +129,8 @@ export function finishPaper(o: {
   cacheKey: string | null;
   /** 실제로 보낸 원문 절 id (원문 기반) */
   sectionIds?: string[];
+  /** 분석에 쓴 (저장된) 프로젝트 기본 관점의 지문 */
+  viewHash?: string;
   now?: Date;
 }): Analysis {
   const { data } = o;
@@ -153,6 +155,7 @@ export function finishPaper(o: {
     scope: o.scope,
     evidence: o.basis === 'fulltext' && o.doc && data.evidence ? verifyEvidence(data.evidence, o.doc.sections) : undefined,
     sources: o.basis === 'fulltext' && o.doc && o.sectionIds ? { hash: o.doc.hash, sectionIds: o.sectionIds } : undefined,
+    viewHash: o.viewHash,
     usage,
   };
 }

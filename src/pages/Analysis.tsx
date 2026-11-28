@@ -20,7 +20,7 @@ import { CostConfirm, ModelSelect, useCostSettings } from '../components/CostCon
 import { FullTextPanel, fullTextWarnings } from '../components/FullTextPanel';
 import { SectionPicker } from '../components/SectionPicker';
 import { BaseViewField } from '../components/BaseViewField';
-import { checkView, viewBlockReason } from '../lib/base-view';
+import { VIEW_STATE_LABEL, checkView, viewBlockReason, viewHash, viewState } from '../lib/base-view';
 import { EDITABLE_FIELDS, editedKeys, isEmptyValue, isListKey, latestEdited, originalOf, revertEdit, setEdit, withEdits, type EditKey } from '../lib/analysis-edits';
 import { uid } from '../lib/utils';
 import { bibAuthors } from '../lib/citation';
@@ -190,8 +190,11 @@ function CollectionView({ r, ms }: { r: CollectionResult; ms: Material[] }) {
 
 /** 분석 근거·범위·사용량 (AI 분석 결과와 근거를 구분해 보여 준다) */
 function AnalysisMeta({ a }: { a: AnalysisT }) {
+  const { project } = useProject();
+  const vs = viewState(a.viewHash, project?.defaultView);
   return (
     <div className="analysis-meta small">
+      <span className={vs === 'current' ? 'ok-tag' : vs === 'stale' ? 'warn-tag' : 'chip chip-muted'} title={vs === 'stale' ? '분석 후 기본 관점이 바뀌었습니다. 필요하면 직접 다시 분석하세요 (자동 재분석 안 함).' : undefined}>{VIEW_STATE_LABEL[vs]}</span>
       <span className="chip">{a.basis === 'fulltext' ? '원문 기반' : a.basis === 'abstract' ? '초록 기반' : '근거 범위 기록 없음'}</span>
       {a.scope && <span className="muted">범위: {a.scope}</span>}
       {a.usage && (
@@ -407,14 +410,19 @@ export function Analysis() {
       toast('분석 주제와 키워드를 1개 이상 입력하세요. AI는 이 기준으로 자료를 판단합니다.', 'error');
       return false;
     }
-    const blocked = viewBlockReason(brief.view, 'AI 분석');
+    // AI 분석·집필·분류는 저장된 프로젝트 기본 관점만 쓴다
+    if (brief.view !== project!.defaultView) {
+      toast('기본 관점 수정 내용이 아직 저장되지 않았습니다. ‘프로젝트 기본값으로 저장’을 누른 뒤 실행하세요. (AI 분석·집필·분류는 저장된 관점만 사용)', 'error');
+      return false;
+    }
+    const blocked = viewBlockReason(project!.defaultView, 'AI 분석');
     if (blocked) {
       toast(blocked, 'error');
       return false;
     }
     return true;
   };
-  const fullBrief = (): AnalysisBrief => ({ ...brief, topic: brief.topic.trim(), keywords });
+  const fullBrief = (): AnalysisBrief => ({ ...brief, topic: brief.topic.trim(), keywords, view: project!.defaultView });
 
   /** 원문 기반일 때 저장된 원문을 읽는다 (이 기기 → 클라우드). 못 읽은 자료는 결과에서 빠진다 */
   async function loadDocs(ms: Material[]): Promise<Map<string, FullTextDoc>> {
@@ -475,6 +483,7 @@ export function Analysis() {
           id: uid(),
           projectId: project!.id,
           kind: '전체 분석',
+          viewHash: viewHash(b.view),
           title: `전체 분석 — ${b.keywords.slice(0, 3).join(', ')} (${targets.length}건)`,
           createdAt: new Date().toISOString(),
           model: used,
@@ -545,7 +554,7 @@ export function Analysis() {
         onProgress: run.setChars,
         signal,
       });
-      const a = finishPaper({ data, basis: doc ? 'fulltext' : 'abstract', doc, scope: req.scope, model: used || model, usage, prices: cost.prices, cacheKey: key, sectionIds: req.selection?.sections.map((s) => s.id) });
+      const a = finishPaper({ viewHash: viewHash(view), data, basis: doc ? 'fulltext' : 'abstract', doc, scope: req.scope, model: used || model, usage, prices: cost.prices, cacheKey: key, sectionIds: req.selection?.sections.map((s) => s.id) });
       const prev = latestEdited(latest.current, m.id);
       if (prev) dispatch({ type: 'addOutput', output: { id: uid(), projectId: project!.id, kind: '개별 분석', title: `논문 분석 (수정본 보관) — ${m.title}`, createdAt: new Date().toISOString(), model: prev.model ?? model, content: paperToMarkdown(withEdits(prev), m), materialIds: [m.id] } });
       dispatch({ type: 'update', id: m.id, patch: { analysis: a } });
@@ -596,9 +605,9 @@ export function Analysis() {
             <BaseViewField
               value={brief.view}
               onChange={(v) => setBrief({ ...brief, view: v })}
-              note="아래 ‘프로젝트 기본값으로 저장’을 누르면 프로젝트 정보의 기본 관점과 AI 집필에도 같은 내용이 반영됩니다."
+              note="AI 분석·집필·분류는 저장된 관점만 사용합니다. 고친 뒤 아래 ‘프로젝트 기본값으로 저장’을 눌러 주세요."
             />
-            {brief.view !== project.defaultView && <p className="warn-note small">기본 관점이 아직 프로젝트에 저장되지 않았습니다. AI 분석은 지금 입력한 내용을, AI 집필은 저장된 내용을 사용합니다.</p>}
+            {brief.view !== project.defaultView && <p className="warn-note small">기본 관점 수정 내용이 아직 저장되지 않았습니다. AI 분석·집필·분류는 저장된 관점만 사용하므로, ‘프로젝트 기본값으로 저장’ 후 실행하세요.</p>}
           </div>
           <label className="span-2">
             이번에 특히 알고 싶은 것 (선택)
