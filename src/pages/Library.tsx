@@ -293,7 +293,8 @@ function RejudgePanel({ ms, onClose }: { ms: Material[]; onClose: () => void }) 
   );
 }
 
-export function Library() {
+/** embedded: 자료 수집 페이지 아래에 붙일 때 (페이지 제목 대신 영역 제목) */
+export function Library({ embedded = false }: { embedded?: boolean } = {}) {
   const { state, dispatch, toast } = useStore();
   const { project } = useProject();
   const nav = useNav();
@@ -339,11 +340,21 @@ export function Library() {
 
   return (
     <>
-      <PageHeader
-        title="자료 라이브러리"
-        desc="논문 주제(프로젝트)별 폴더로 원본 연구자료를 관리합니다. AI가 만든 결과물은 이곳에 섞지 않습니다."
-        badges={<button className="btn btn-primary" onClick={() => nav.go('collect')}>＋ 자료 추가</button>}
-      />
+      {embedded ? (
+        <div className="section-head" id="library-section">
+          <div>
+            <h2>자료 라이브러리</h2>
+            <p>논문 주제(프로젝트)별 폴더로 원본 연구자료를 관리합니다. 위에서 모은 자료가 여기에 바로 나타나며, AI가 만든 결과물은 섞지 않습니다.</p>
+          </div>
+          <button className="btn btn-sm" onClick={() => document.querySelector('.main')?.scrollTo({ top: 0, behavior: 'smooth' })}>↑ 자료 수집으로</button>
+        </div>
+      ) : (
+        <PageHeader
+          title="자료 라이브러리"
+          desc="논문 주제(프로젝트)별 폴더로 원본 연구자료를 관리합니다. AI가 만든 결과물은 이곳에 섞지 않습니다."
+          badges={<button className="btn btn-primary" onClick={() => nav.go('collect')}>＋ 자료 추가</button>}
+        />
+      )}
 
       <div className="lib-shell">
         <aside className="folder-pane">

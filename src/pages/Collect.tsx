@@ -11,6 +11,7 @@ import { ImportFlow } from '../components/ImportExport';
 import { ObsidianSync } from '../components/ObsidianSync';
 import { useConnections } from '../components/Sidebar';
 import { useNav } from '../components/ProjectDialog';
+import { Library } from './Library';
 
 type Tab = 'search' | 'pdf' | 'web' | 'youtube' | 'file';
 
@@ -78,6 +79,7 @@ export function Collect() {
       <>
         <PageHeader title="자료 수집" desc="프로젝트 폴더에 연구자료를 모읍니다." />
         <NeedProject onCreate={nav.newProject} />
+        <Library embedded />
       </>
     );
 
@@ -231,6 +233,9 @@ export function Collect() {
           <ObsidianSync importOnly onOpenSettings={nav.openSettings} />
         </div>
       </section>
+
+      {/* 모은 자료는 바로 아래 라이브러리에 나타난다 (같은 저장소를 쓰므로 따로 새로고침할 필요 없음) */}
+      <Library embedded />
     </>
   );
 }

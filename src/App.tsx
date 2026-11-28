@@ -12,11 +12,13 @@ import { NavContext, ProjectDialog } from './components/ProjectDialog';
 import { Home } from './pages/Home';
 import { Dashboard } from './pages/Dashboard';
 import { Collect } from './pages/Collect';
-import { Library } from './pages/Library';
 import { Analysis } from './pages/Analysis';
 import { Writing } from './pages/Writing';
 import { References } from './pages/References';
 import { Settings, SettingsModal } from './pages/Settings';
+
+/** 자료 수집 페이지 아래의 라이브러리 영역으로 스크롤 (화면이 그려진 뒤) */
+const scrollToLibrary = () => setTimeout(() => document.getElementById('library-section')?.scrollIntoView({ block: 'start' }), 60);
 
 export default function App() {
   const auth = useSyncExternalStore(subscribeAuth, authState);
@@ -43,7 +45,12 @@ function Workspace() {
     window.location.hash = p;
     setPage(p);
     document.querySelector('.main')?.scrollTo(0, 0);
+    if (p === 'library') scrollToLibrary();
   }, []);
+  // 주소로 바로 들어오거나 뒤로 가기로 #library가 되면 라이브러리 영역으로
+  useEffect(() => {
+    if (page === 'library') scrollToLibrary();
+  }, [page]);
 
   const nav = useMemo(
     () => ({ go, newProject: () => setDialog({}), editProject: (p: Project) => setDialog({ edit: p }), openSettings: () => setSettingsOpen(true) }),
@@ -60,8 +67,7 @@ function Workspace() {
           <div className="main-inner">
             {page === 'home' && <Home />}
             {page === 'dashboard' && <Dashboard />}
-            {page === 'collect' && <Collect />}
-            {page === 'library' && <Library />}
+            {(page === 'collect' || page === 'library') && <Collect />}
             {page === 'analysis' && <Analysis />}
             {page === 'writing' && <Writing />}
             {page === 'references' && <References />}

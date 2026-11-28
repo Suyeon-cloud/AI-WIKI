@@ -1,4 +1,7 @@
-import { useEffect, type ReactNode } from 'react';
+import { useEffect, useRef, type ReactNode } from 'react';
+
+/** 열린 팝업 순서 — Esc는 맨 위 팝업만 닫는다 */
+const modalStack: object[] = [];
 import type { Material, SourceType } from '../types';
 import { useStore } from '../store';
 import { REF_TYPE_LABEL } from '../lib/citation';
@@ -106,8 +109,17 @@ export function Modal({
   wide?: boolean;
   busy?: boolean;
 }) {
+  const self = useRef({});
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && !busy && onClose();
+    const me = self.current;
+    modalStack.push(me);
+    return () => {
+      const i = modalStack.lastIndexOf(me);
+      if (i >= 0) modalStack.splice(i, 1);
+    };
+  }, []);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && modalStack[modalStack.length - 1] === self.current && !busy && onClose();
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose, busy]);

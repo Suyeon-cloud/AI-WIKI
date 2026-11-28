@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { PageKey } from '../types';
-import { NAV, pageFromHash } from './Sidebar';
+import { NAV, navKeyOf, pageFromHash } from './Sidebar';
 import { Card, PageHeader } from './ui';
 import { Footer } from './Footer';
 import { GoogleLoginButton } from './LoginScreen';
@@ -86,7 +86,7 @@ export function GuestApp({ errorMessage }: { errorMessage?: string | null }) {
         </div>
         <nav className="nav">
           {NAV.map((n) => (
-            <button key={n.key} className={`nav-item ${page === n.key ? 'active' : ''}`} onClick={() => go(n.key)}>
+            <button key={n.key} className={`nav-item ${navKeyOf(page) === n.key ? 'active' : ''}`} onClick={() => go(n.key)}>
               <span className="nav-icon" aria-hidden>{n.step ?? n.icon}</span>
               {n.label}
             </button>
