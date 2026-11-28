@@ -5,6 +5,7 @@
  * - 전체 상태 백업 파일 생성·검증
  * - 가져오기 전 추가/갱신/충돌/중복 계획 수립
  */
+import { normPdfSource } from './pdf-source';
 import { normTriage } from './triage';
 import { normEdits } from './analysis-edits';
 import {
@@ -208,6 +209,7 @@ export function normalizeMaterial(x: unknown, fallbackTitle?: string): Material 
     fulltext: normFullText(x.fulltext),
     importedFrom: (['KCI PDF', 'KCI Open API', 'PDF', 'Google Drive', 'Obsidian', '직접 입력'] as const).find((v) => v === x.importedFrom),
     triage: normTriage(x.triage),
+    pdfSource: normPdfSource(x.pdfSource),
   };
   // 저장된 상태값을 믿지 않고 서지정보 내용으로 판단 (유형별 필수 항목이 모두 있어야 '입력됨')
   m.bibStatus = bibStatusOf(m);

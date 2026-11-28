@@ -21,6 +21,7 @@ import { FullTextPanel, fullTextWarnings } from '../components/FullTextPanel';
 import { SectionPicker } from '../components/SectionPicker';
 import { BaseViewField } from '../components/BaseViewField';
 import { TriagePanel } from '../components/TriagePanel';
+import { addedSincePicks, picksPatch, restorePicks } from '../lib/analysis-picks';
 import { VIEW_STATE_LABEL, checkView, viewBlockReason, viewHash, viewState } from '../lib/base-view';
 import { EDITABLE_FIELDS, editedKeys, isEmptyValue, isListKey, latestEdited, originalOf, revertEdit, setEdit, withEdits, type EditKey } from '../lib/analysis-edits';
 import { uid } from '../lib/utils';
@@ -382,7 +383,8 @@ export function Analysis() {
     if (!project) return;
     setBrief({ topic: project.topic, keywords: project.keywords, view: project.defaultView });
     setKwText(project.keywords.join(', '));
-    setPicked(new Set(materials.map((m) => m.id)));
+    // 프로젝트마다 저장된 분석 대상을 복원 (정한 적이 없으면 전체)
+    setPicked(restorePicks(project, materials).picked);
     setResult(null);
   }, [project?.id]);
   // 프로젝트 정보 수정 등 다른 곳에서 기본 관점을 저장하면 여기에도 같은 값을 보여 준다
@@ -576,13 +578,18 @@ export function Analysis() {
     }
   }
 
-  const togglePick = (id: string) =>
-    setPicked((s) => {
-      const n = new Set(s);
-      if (n.has(id)) n.delete(id);
-      else n.add(id);
-      return n;
-    });
+  /** 분석 대상 변경 → 화면과 프로젝트에 함께 저장 (프로젝트 전환·새로고침 후 복원) */
+  const setPicks = (next: Set<string>) => {
+    setPicked(next);
+    if (project) dispatch({ type: 'updateProject', id: project.id, patch: picksPatch(next, materials) });
+  };
+  const togglePick = (id: string) => {
+    const n = new Set(picked);
+    if (n.has(id)) n.delete(id);
+    else n.add(id);
+    setPicks(n);
+  };
+  const addedLater = project ? addedSincePicks(project, materials) : [];
 
   return (
     <>
@@ -665,11 +672,17 @@ export function Analysis() {
             title={`② 분석 대상 리스트 (${targets.length} / ${materials.length}건 선택)`}
             extra={
               <div className="btn-group">
-                <button className="link small" onClick={() => setPicked(new Set(materials.map((m) => m.id)))}>모두 선택</button>
-                <button className="link small" onClick={() => setPicked(new Set())}>선택 해제</button>
+                <button className="link small" onClick={() => setPicks(new Set(materials.map((m) => m.id)))}>모두 선택</button>
+                <button className="link small" onClick={() => setPicks(new Set())}>선택 해제</button>
               </div>
             }
           >
+            {addedLater.length > 0 && (
+              <p className="notice small">
+                분석 대상을 정한 뒤 새로 추가된 자료 {addedLater.length}건은 대상에 넣지 않았습니다.{' '}
+                <button className="link small" onClick={() => setPicks(new Set([...picked, ...addedLater.map((m) => m.id)]))}>모두 대상에 추가</button>
+              </p>
+            )}
             {materials.length === 0 ? (
               <Empty>이 프로젝트에 자료가 없습니다. <button className="link" onClick={() => nav.go('collect')}>자료 수집</button>에서 추가하세요.</Empty>
             ) : (
@@ -767,7 +780,7 @@ export function Analysis() {
           picked={picked}
           unsavedView={brief.view !== project.defaultView}
           onUseSelected={(ids) => {
-            setPicked(new Set(ids));
+            setPicks(new Set(ids));
             setTab('all');
             toast(`최종 선택 자료 ${ids.length}건을 전체 분석 대상으로 가져왔습니다. 대상을 확인하고 필요하면 해제한 뒤 직접 실행하세요 (자동 실행 안 함).`, 'info');
           }}

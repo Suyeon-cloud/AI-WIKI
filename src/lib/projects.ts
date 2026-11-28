@@ -77,6 +77,9 @@ export function normalizeProject(x: unknown): Project | null {
     obsidianPath: nonEmpty(x.obsidianPath),
     obsidianCreatedAt: isoDate(x.obsidianCreatedAt),
     triageTopics: normTopics(x.triageTopics),
+    // undefined(정하지 않음)와 [](모두 해제)를 구분해 보존
+    analysisPicks: Array.isArray(x.analysisPicks) ? Array.from(new Set(strArr(x.analysisPicks))) : undefined,
+    analysisPicksAt: isoDate(x.analysisPicksAt),
   });
 }
 

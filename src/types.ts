@@ -112,6 +112,29 @@ export interface Material {
   importedFrom?: 'KCI PDF' | 'KCI Open API' | 'PDF' | 'Google Drive' | 'Obsidian' | '직접 입력';
   // ── 자료 자동 분류 (AI 최초 판단과 연구자 최종 판단을 따로 보관) ──
   triage?: MaterialTriage;
+  // ── 공개 원문 PDF 확보 기록 ──
+  pdfSource?: PdfSource;
+}
+
+export const PDF_STATUSES = ['pending', 'found', 'saved', 'mismatch', 'restricted', 'not_found', 'error'] as const;
+export type PdfStatus = (typeof PDF_STATUSES)[number];
+export const PDF_PROVIDERS = ['openalex', 'unpaywall', 'semantic_scholar', 'crossref', 'manual'] as const;
+export type PdfProvider = (typeof PDF_PROVIDERS)[number];
+/** 공개 원문 탐색·저장 기록 (원문 텍스트는 fulltext, PDF 파일은 연구자 Drive에 보관) */
+export interface PdfSource {
+  status: PdfStatus;
+  provider?: PdfProvider; // 원문 위치를 알려 준 곳
+  doi?: string; // 확인에 쓴 DOI
+  pdfUrl?: string; // 공개 PDF 주소
+  landingUrl?: string; // 논문 소개 페이지 (직접 등록 안내용)
+  license?: string; // 예: cc-by
+  oaStatus?: string; // 예: gold · green · hybrid · bronze
+  sha256?: string; // 받은 PDF 파일 해시 (중복·변경 확인)
+  bytes?: number;
+  driveFileId?: string; // 연구자 Drive에 새로 만든 파일
+  checkedAt: string; // 마지막 확인 시각
+  savedAt?: string; // 원문 저장 시각
+  message?: string; // 실패·제한 사유
 }
 
 export const TRIAGE_TIERS = ['핵심', '보조', '관련성 낮음', '판단 보류'] as const;
@@ -233,6 +256,10 @@ export interface Project {
   obsidianCreatedAt?: string;
   /** 자료 자동 분류에 쓰는 주제 목록 (연구자가 고칠 수 있음) */
   triageTopics?: string[];
+  /** 전체 분석 대상 (없음 = 아직 정하지 않음 → 전체, [] = 모두 해제) */
+  analysisPicks?: string[];
+  /** 분석 대상을 마지막으로 정한 시각 (이후 추가된 자료 안내용) */
+  analysisPicksAt?: string;
 }
 export const PROJECT_STATUSES = ['진행 중', '집필 중', '완료', '보류'] as const;
 export type ProjectStatus = (typeof PROJECT_STATUSES)[number];

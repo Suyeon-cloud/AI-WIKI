@@ -20,6 +20,8 @@ import { normalizeAiOutput, normalizeEvent, normalizeProject, normalizeThesis } 
 import { checkView, viewBlockReason, viewHash, viewState } from '../src/lib/base-view';
 import { TRIAGE_BATCH, TRIAGE_BATCH_INPUT_TOKENS, effectiveTriage, filterTriage, finalOnStaleView, finalSelectedIds, matchTriage, needsRejudge, parseTriageBatch, perCallOverLimit, planTriage, reviewNeeded, runTriage, triageSource, triageSummary, triageViewState, withAiTriage, withFinalTriage, withResearcherEdit, withoutFinalTriage, type TriageGenerate } from '../src/lib/triage';
 import type { TriageAi } from '../src/types';
+import { addedSincePicks, picksPatch, restorePicks } from '../src/lib/analysis-picks';
+import { materialDoi, normPdfSource, planPdfFetch, withPdfSource } from '../src/lib/pdf-source';
 import { applySaveRecord, changedProjects, eventLabel, formatSave, MAX_EVENTS, parseSave, recordSaves, type SaveChange } from '../src/lib/project-history';
 import { SaveLoop } from '../src/lib/save-loop';
 import { analyzeTemplate, TEMPLATE_LIMITS, TemplateError, toHwpxTemplate } from '../src/lib/hwpx-template';
@@ -1608,6 +1610,60 @@ async function fulltextTests() {
   eq(finalSelectedIds(mine), [ed2.id], '최종 선택 자료만 전체 분석 대상 후보');
   eq(finalSelectedIds([...mine, other].filter((m) => m.projectId === 'P1')), [ed2.id], '다른 프로젝트의 최종 선택은 섞이지 않음 (현재 프로젝트 자료만 전달)');
   ok(planTriage(mine, tp, 'claude-haiku-5-5', DEFAULT_COST).finalized.join() === ed2.id, '최종 선택 자료는 분류 재실행에서도 제외 (자동 변경 없음)');
+
+  section('17-16. 프로젝트별 분석 대상 저장·복원');
+  const pk = (id: string, created = '2026-11-01T00:00:00.000Z', extra: Record<string, unknown> = {}) => normalizeMaterial({ id, title: id, sourceType: 'PDF', createdAt: created, ...extra })!;
+  const pms = [pk('a'), pk('b'), pk('c')];
+  const pNone = normalizeProject({ id: 'pp', name: 'pp', createdAt: '2026-01-01T00:00:00.000Z' })!;
+  ok(pNone.analysisPicks === undefined && [...restorePicks(pNone, pms).picked].join() === 'a,b,c' && !restorePicks(pNone, pms).configured, '정한 적 없음(undefined) → 전체 선택으로 시작');
+  const saveAt = new Date('2026-11-10T00:00:00.000Z');
+  const pSaved = normalizeProject(JSON.parse(JSON.stringify({ ...pNone, ...picksPatch(new Set(['c', 'a']), pms, saveAt) })))!;
+  eq(pSaved.analysisPicks, ['a', 'c'], '선택 저장: 자료 순서대로, 새로고침(저장·복원) 후 유지');
+  eq([...restorePicks(pSaved, pms).picked], ['a', 'c'], '프로젝트로 돌아오면 저장된 선택 복원');
+  const pEmpty = normalizeProject(JSON.parse(JSON.stringify({ ...pNone, ...picksPatch(new Set(), pms, saveAt) })))!;
+  ok(Array.isArray(pEmpty.analysisPicks) && pEmpty.analysisPicks.length === 0 && restorePicks(pEmpty, pms).picked.size === 0 && restorePicks(pEmpty, pms).configured, '모두 해제([])는 빈 선택으로 복원 (전체로 되돌리지 않음)');
+  eq([...restorePicks(pSaved, [pms[0], pms[1]]).picked], ['a'], '삭제된 자료 id는 복원에서 제외');
+  const later = [...pms, pk('d', '2026-11-12T00:00:00.000Z'), pk('e', '2026-11-05T00:00:00.000Z')];
+  ok([...restorePicks(pSaved, later).picked].join() === 'a,c', '새 자료는 저장된 선택에 자동 포함하지 않음');
+  eq(addedSincePicks(pSaved, later).map((m) => m.id), ['d'], '선택을 정한 뒤 추가된 자료만 안내 (이전 자료 b·e는 연구자가 뺀 것)');
+  ok(addedSincePicks(pNone, later).length === 0, '선택을 정한 적이 없으면 안내 없음 (전체 선택)');
+  const p2 = normalizeProject({ id: 'p2x', name: 'p2', createdAt: '2026-01-01T00:00:00.000Z', analysisPicks: ['x'] })!;
+  ok([...restorePicks(p2, pms).picked].length === 0 && [...restorePicks(pSaved, pms).picked].join() === 'a,c', '프로젝트마다 따로 저장 (다른 프로젝트 선택이 섞이지 않음)');
+  ok(normalizeProject({ id: 'bad', name: 'b', createdAt: '2026-01-01T00:00:00.000Z', analysisPicks: 'a,b' })!.analysisPicks === undefined, '잘못된 형식은 무시 (정하지 않음으로)');
+
+  section('17-17. PDF 원문 출처 기록 · 사전 분류 · 중복 방지');
+  const src = normPdfSource({ status: 'saved', provider: 'openalex', doi: 'https://doi.org/10.1234/ABC.5', pdfUrl: 'https://repo.example.org/a.pdf', landingUrl: 'https://journal.example.org/a', license: 'cc-by', oaStatus: 'gold', sha256: 'A'.repeat(64), bytes: 123456, driveFileId: '1AbC_def-GHIjklmnop', checkedAt: '2026-11-20T00:00:00Z', savedAt: '2026-11-20T00:01:00Z' })!;
+  ok(src.doi === '10.1234/abc.5' && src.sha256 === 'a'.repeat(64) && src.provider === 'openalex' && src.bytes === 123456, '출처·상태·DOI·해시·크기 기록 (DOI 소문자·주소 제거)');
+  const back = normalizeMaterial(JSON.parse(JSON.stringify(pk('s', undefined, { pdfSource: src }))))!;
+  eq(back.pdfSource, src, 'PDF 출처 저장·복원 후 동일');
+  const junk = normPdfSource({ status: 'saved', checkedAt: '2026-11-20T00:00:00Z', pdfUrl: 'javascript:alert(1)', landingUrl: 'file:///etc/passwd', sha256: 'xyz', driveFileId: '../x', bytes: -5, provider: 'evil' })!;
+  ok(!junk.pdfUrl && !junk.landingUrl && !junk.sha256 && !junk.driveFileId && junk.bytes === undefined && !junk.provider, '위험하거나 잘못된 주소·해시·Drive ID·출처는 버림');
+  ok(normPdfSource({ status: 'done', checkedAt: 'x' }) === undefined && pk('n').pdfSource === undefined, '상태·시각이 잘못된 기록은 없음 처리, 기존 자료는 그대로');
+  const ftMeta = { hash: 'h', fileName: 'f.pdf', pages: 10, chars: 1000, sections: 3, savedAt: '2026-11-01T00:00:00.000Z', cloud: true };
+  const pdfMs = [
+    pk('has-ft', undefined, { bib: { type: 'journal', author: '', year: '', publisher: '', doi: '10.1000/AAA' }, fulltext: ftMeta }),
+    pk('dup-of-ft', undefined, { bib: { type: 'journal', author: '', year: '', publisher: '', doi: 'https://doi.org/10.1000/aaa' } }),
+    pk('done', undefined, { bib: { type: 'journal', author: '', year: '', publisher: '', doi: '10.1000/bbb' }, pdfSource: { ...src, doi: '10.1000/bbb' } }),
+    pk('nodoi'),
+    pk('urldoi', undefined, { url: 'https://doi.org/10.5555/xyz' }),
+    pk('notfound', undefined, { bib: { type: 'journal', author: '', year: '', publisher: '', doi: '10.1000/ccc' }, pdfSource: { status: 'not_found', checkedAt: '2026-11-20T00:00:00Z' } }),
+    pk('err', undefined, { bib: { type: 'journal', author: '', year: '', publisher: '', doi: '10.1000/ddd' }, pdfSource: { status: 'error', checkedAt: '2026-11-20T00:00:00Z' } }),
+    pk('dup2', undefined, { bib: { type: 'journal', author: '', year: '', publisher: '', doi: '10.1000/DDD' } }),
+    pk('found', undefined, { bib: { type: 'journal', author: '', year: '', publisher: '', doi: '10.1000/eee' }, pdfSource: { status: 'found', checkedAt: '2026-11-20T00:00:00Z' } }),
+  ];
+  const pp = planPdfFetch(pdfMs);
+  eq(pp.hasFulltext, ['has-ft'], '이미 원문이 있는 자료는 건너뜀 (덮어쓰지 않음)');
+  eq(pp.done, ['done'], '원문 저장을 마친 자료는 건너뜀');
+  eq(pp.noDoi, ['nodoi'], 'DOI 없는 자료는 직접 등록 대상으로 분류');
+  eq(pp.checked, ['notfound'], '공개 원문 없음 등 확인을 마친 자료는 다시 묻지 않음');
+  eq(pp.duplicate, [{ id: 'dup-of-ft', of: 'has-ft' }, { id: 'dup2', of: 'err' }], '같은 DOI는 한 번만 (원문 보유 자료·먼저 처리할 자료 기준)');
+  eq(pp.todo, [{ id: 'urldoi', doi: '10.5555/xyz' }, { id: 'err', doi: '10.1000/ddd' }, { id: 'found', doi: '10.1000/eee' }], '처리 대상: doi.org 주소의 DOI 포함, 오류·저장 전 자료는 이어서');
+  eq(planPdfFetch(pdfMs, { retryChecked: true }).todo.map((t) => t.id), ['urldoi', 'notfound', 'err', 'found'], '연구자가 고르면 확인을 마친 자료도 다시 확인');
+  ok(materialDoi(pk('bad', undefined, { bib: { type: 'journal', author: '', year: '', publisher: '', doi: 'not-a-doi' } })) === '', '형식이 아닌 DOI는 없는 것으로');
+  const upd = normalizeMaterial({ ...pdfMs[6], pdfSource: withPdfSource(pdfMs[6], { status: 'restricted', message: '로그인 필요' }, new Date('2026-11-21T00:00:00Z')) })!;
+  ok(upd.pdfSource!.status === 'restricted' && upd.pdfSource!.checkedAt === '2026-11-21T00:00:00.000Z' && upd.fulltext === undefined && upd.analysis === undefined, '상태 갱신은 pdfSource만 바꿈 (원문·분석 결과 보존)');
+  const withAll = normalizeMaterial({ ...pdfMs[0], analysis: aiA, pdfSource: withPdfSource(pdfMs[0], { status: 'saved' }) })!;
+  ok(withAll.fulltext?.hash === 'h' && withAll.analysis?.summary === aiA.summary, '기존 원문·분석 결과와 함께 저장·복원');
   }
   const noLim = { ...aiA, limitations: undefined, citationCandidate: '' };
   ok(isEmptyValue(originalOf(noLim, 'limitations')) && isEmptyValue(originalOf(noLim, 'citationCandidate')), 'AI 결과가 빈 항목 감지');
