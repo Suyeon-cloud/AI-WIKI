@@ -18,7 +18,7 @@ import { nextRecoveryAcks, recoveryAckKey, recoveryKey, visibleRecovery, type Re
 import { checkCitations, extractCitations, matchCitation } from '../src/lib/cite-check';
 import { normalizeAiOutput, normalizeEvent, normalizeProject, normalizeThesis } from '../src/lib/projects';
 import { checkView, viewBlockReason, viewHash, viewState } from '../src/lib/base-view';
-import { TRIAGE_BATCH, TRIAGE_BATCH_INPUT_TOKENS, effectiveTriage, filterTriage, needsRejudge, parseTriageBatch, perCallOverLimit, planTriage, reviewNeeded, runTriage, triageSource, triageSummary, triageViewState, withAiTriage, withFinalTriage, withResearcherEdit, withoutFinalTriage, type TriageGenerate } from '../src/lib/triage';
+import { TRIAGE_BATCH, TRIAGE_BATCH_INPUT_TOKENS, effectiveTriage, filterTriage, finalOnStaleView, finalSelectedIds, matchTriage, needsRejudge, parseTriageBatch, perCallOverLimit, planTriage, reviewNeeded, runTriage, triageSource, triageSummary, triageViewState, withAiTriage, withFinalTriage, withResearcherEdit, withoutFinalTriage, type TriageGenerate } from '../src/lib/triage';
 import type { TriageAi } from '../src/types';
 import { applySaveRecord, changedProjects, eventLabel, formatSave, MAX_EVENTS, parseSave, recordSaves, type SaveChange } from '../src/lib/project-history';
 import { SaveLoop } from '../src/lib/save-loop';
@@ -1593,6 +1593,21 @@ async function fulltextTests() {
   ok(perCallOverLimit(planMany, 60_000) === false && perCallOverLimit({ calls: [{ label: 'x', inputTokens: 70_000, maxOutputTokens: 1 }] }, 60_000), '입력 한도는 호출 1번 기준 (전체 합계로 경고하지 않음)');
   ok(Math.abs(costUsd('claude-haiku-5-5', 100_000, 0) - DEFAULT_COST.prices['claude-haiku-5-5'].input / 10) < 1e-12 && planMany.calls.every((c) => c.inputTokens < (DEFAULT_COST.prices['claude-haiku-5-5'].tierAbove ?? Infinity)) && Math.abs(costUsd('claude-sonnet-5-5', 0, 1_000_000) - DEFAULT_COST.prices['claude-sonnet-5-5'].output) < 1e-12, '단가 단위 = 100만 토큰당 USD (입력·출력 각각), 분류 호출은 Haiku 고가 구간(호출당 10만 토큰 초과) 아래');
   ok(estimateTokens('가나다') === 3 && estimateTokens('abcdefg') === 2, '토큰 어림: 한글 1자≈1토큰, 그 외 3.5자≈1토큰');
+
+  section('17-15. 라이브러리 분류 필터 · 최종 선택 → 전체 분석 대상 · 프로젝트 분리');
+  ok(matchTriage(ed2, tp, '핵심') && !matchTriage(ed2, tp, '보조') && matchTriage(rv[1], tp, '보조'), '분류 필터는 연구자 판단 우선 (AI 보조 → 연구자 핵심)');
+  ok(matchTriage(ed3, tp, '전체', '오디오') && !matchTriage(ed3, tp, '전체', '이미지'), '주제 필터도 연구자 판단 우선');
+  ok(matchTriage(rv[5], undefined, '미분류') && !matchTriage(rv[0], undefined, '미분류') && matchTriage(ed2, undefined, '최종 선택'), '미분류 · 최종 선택 필터 (프로젝트 없는 폴더에서도)');
+  ok(!matchTriage(rv[0], undefined, '재판단 필요') && matchTriage(rv[0], { ...tp, defaultView: viewB }, '재판단 필요') && !matchTriage(rv[0], tp, '재판단 필요'), '재판단 필요 필터 (자료의 프로젝트 기준)');
+  const lib = rv.filter((m) => [m.title, ...m.keywords].join(' ').includes('자료') && m.sourceType === 'PDF' && matchTriage(m, tp, '판단 보류'));
+  eq(lib.map((m) => m.id), ['t2', 't3'], '기존 검색·유형 필터와 함께 적용');
+  ok(finalOnStaleView(ed2, { ...tp, defaultView: viewB }) && !finalOnStaleView(ed2, tp) && !finalOnStaleView(rv[1], { ...tp, defaultView: viewB }), '이전 관점 기준 확정 경고 (연구자 판단이 있을 때만)');
+  ok(effectiveTriage(ed2)!.tier === '핵심' && ed2.triage!.final!.selected, '경고가 떠도 연구자 판단은 그대로');
+  const other = normalizeMaterial({ ...ed2, id: 'other', projectId: 'P2' })!;
+  const mine = [normalizeMaterial({ ...ed2, projectId: 'P1' })!, normalizeMaterial({ ...rv[0], projectId: 'P1' })!];
+  eq(finalSelectedIds(mine), [ed2.id], '최종 선택 자료만 전체 분석 대상 후보');
+  eq(finalSelectedIds([...mine, other].filter((m) => m.projectId === 'P1')), [ed2.id], '다른 프로젝트의 최종 선택은 섞이지 않음 (현재 프로젝트 자료만 전달)');
+  ok(planTriage(mine, tp, 'claude-haiku-5-5', DEFAULT_COST).finalized.join() === ed2.id, '최종 선택 자료는 분류 재실행에서도 제외 (자동 변경 없음)');
   }
   const noLim = { ...aiA, limitations: undefined, citationCandidate: '' };
   ok(isEmptyValue(originalOf(noLim, 'limitations')) && isEmptyValue(originalOf(noLim, 'citationCandidate')), 'AI 결과가 빈 항목 감지');

@@ -7,6 +7,8 @@ import { VIEW_STATE_LABEL } from '../lib/base-view';
 import {
   effectiveTriage,
   filterTriage,
+  finalOnStaleView,
+  finalSelectedIds,
   needsRejudge,
   normTopics,
   perCallOverLimit,
@@ -26,6 +28,24 @@ import { Card, Empty, StatusBadge } from './ui';
 
 const BASIS_LABEL = { analysis: '기존 분석', abstract: '초록', content: '본문', title: '제목만' } as const;
 const TIER_CLASS: Record<TriageTier, string> = { 핵심: 'tier-core', 보조: 'tier-sub', '관련성 낮음': 'tier-low', '판단 보류': 'tier-hold' };
+/** 라이브러리 등에서 쓰는 분류 표시: 연구자 판단 우선, AI 점수·주제, 최종 선택, 이전 관점 기준 확정 경고 */
+export function TriageTag({ m, p }: { m: Material; p?: Project }) {
+  const e = effectiveTriage(m);
+  if (!e) return <span className="muted small">미분류</span>;
+  const ai = m.triage?.ai;
+  return (
+    <span className="triage-tag small">
+      <b className={TIER_CLASS[e.tier]}>{e.tier}</b>
+      {e.by === '연구자' && <span className="muted"> · 연구자{ai && ai.tier !== e.tier ? ` (AI ${ai.tier})` : ''}</span>}
+      {ai && !ai.pre && <span className="muted"> · {ai.score}점</span>}
+      {m.triage?.final?.selected && <span className="ok-tag"> 최종 선택</span>}
+      {e.topics.length > 0 && <span className="muted"> · {e.topics.join(', ')}</span>}
+      {finalOnStaleView(m, p) && <span className="warn-tag" title="연구자 판단은 그대로입니다. 필요하면 분류·선별 탭에서 다시 확인하세요."> 이전 관점 기준 확정</span>}
+    </span>
+  );
+}
+
+const STOP_COST = '중단해도 이미 보낸 요청(진행 중인 묶음)은 응답을 받지 않아도 비용이 발생할 수 있습니다.';
 const SAVE_STOP = '서버 저장에 실패해 분류를 멈췄습니다. 받은 결과는 화면에 남아 있으며, 위쪽 저장 안내에서 다시 시도해 저장되면 이어서 실행할 수 있습니다.';
 
 interface RunState {
@@ -42,7 +62,7 @@ interface RunState {
  * AI 분석 › 연구자료 분류·선별: 분류 주제 설정 → 대상·비용 확인 → 묶음 실행(진행률·중단·재개·묶음별 저장) → 검토·최종 선택.
  * AI 최초 판단(triage.ai)은 그대로 두고 연구자 판단(triage.final)을 따로 저장한다. 관점이 바뀌어도 자동으로 다시 판단하지 않는다.
  */
-export function TriagePanel({ project, materials, picked, unsavedView }: { project: Project; materials: Material[]; picked: Set<string>; unsavedView: boolean }) {
+export function TriagePanel({ project, materials, picked, unsavedView, onUseSelected }: { project: Project; materials: Material[]; picked: Set<string>; unsavedView: boolean; onUseSelected: (ids: string[]) => void }) {
   const { dispatch, toast, saveBlocked } = useStore();
   const [cost] = useCostSettings();
   const [model, setModel] = useState(cost.model);
@@ -70,6 +90,8 @@ export function TriagePanel({ project, materials, picked, unsavedView }: { proje
   const summary = useMemo(() => triageSummary(materials, project), [materials, project]);
   const list = useMemo(() => filterTriage(materials, project, { tier, topic, sort }), [materials, project, tier, topic, sort]);
   const topics = project.triageTopics ?? [];
+  const finalIds = useMemo(() => finalSelectedIds(materials), [materials]);
+  const staleFinal = useMemo(() => materials.filter((m) => finalOnStaleView(m, project)).length, [materials, project]);
   const price = cost.prices[model];
   const aiCount = plan.batches.reduce((n, b) => n + b.length, 0);
   const blocked = unsavedView
@@ -184,6 +206,7 @@ export function TriagePanel({ project, materials, picked, unsavedView }: { proje
                 <span className="small">
                   분류 중… {run.batch}/{run.batches} 묶음 · 저장 {run.saved}건
                 </span>
+                <span className="muted small">{STOP_COST}</span>
               </>
             ) : (
               <button
@@ -247,6 +270,10 @@ export function TriagePanel({ project, materials, picked, unsavedView }: { proje
             {TRIAGE_TIERS.map((t) => <option key={t}>{t}</option>)}
           </select>
           <button className="btn btn-sm" onClick={() => setChecked(new Set(list.map((m) => m.id)))} disabled={!list.length}>표시된 항목 모두 체크</button>
+          <button className="btn btn-sm btn-primary" disabled={!finalIds.length} onClick={() => onUseSelected(finalIds)} title="AI를 부르지 않고 전체 분석 탭의 대상만 바꿉니다">
+            최종 선택 {finalIds.length}건 → 전체 분석 대상으로
+          </button>
+          {staleFinal > 0 && <span className="warn-tag">이전 관점 기준 확정 {staleFinal}건 (연구자 판단은 그대로)</span>}
           <button className="btn btn-sm" onClick={() => setChecked(new Set())} disabled={!checked.size}>체크 해제</button>
         </div>
         {list.length === 0 ? (
@@ -304,7 +331,7 @@ export function TriagePanel({ project, materials, picked, unsavedView }: { proje
                       <td className="small">
                         {ai ? ai.reason : <span className="muted">아직 분류하지 않음</span>}
                         {ai?.holdReason && <div><span className="warn-tag">판단 보류 · {ai.holdReason}</span></div>}
-                        {vs && <div><span className={vs === 'current' ? 'ok-tag' : 'warn-tag'}>{VIEW_STATE_LABEL[vs]}</span>{stale && <span className="warn-tag"> 다시 판단 필요</span>}</div>}
+                        {vs && <div><span className={vs === 'current' ? 'ok-tag' : 'warn-tag'}>{VIEW_STATE_LABEL[vs]}</span>{stale && <span className="warn-tag"> 다시 판단 필요</span>}{finalOnStaleView(m, project) && <span className="warn-tag"> 이전 관점 기준 확정</span>}</div>}
                       </td>
                       <td>
                         <input type="checkbox" checked={!!fin?.selected} onChange={(x) => patch(m.id, withResearcherEdit(m, { selected: x.target.checked }))} aria-label={`${m.title} 최종 선택`} />
@@ -328,6 +355,7 @@ export function TriagePanel({ project, materials, picked, unsavedView }: { proje
             `대상 ${targets.length}건 중 AI 판단 ${aiCount}건 (${confirm.batches.length}회, 묶음당 최대 20건) · 재사용 ${confirm.reused.length}건 · 정보 부족 사전 분류 ${confirm.pre.size}건 (AI 호출 없음)`,
             `단가: ${modelLabel(model)} 입력 $${price?.input ?? '?'} / 출력 $${price?.output ?? '?'} (100만 토큰당). 비용은 추정치입니다.`,
             '묶음마다 바로 저장하므로 중간에 멈춰도 다음 실행 때 남은 자료만 판단합니다.',
+            STOP_COST,
           ]}
           blocked={blocked ?? undefined}
           onClose={() => setConfirm(null)}

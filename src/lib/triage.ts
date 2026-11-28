@@ -461,19 +461,40 @@ export function triageSummary(ms: Material[], p: Project): TriageSummary {
   return { total: ms.length, classified, selected, review, unclassified: ms.length - classified, byTier };
 }
 
-export type TriageFilter = TriageTier | '전체' | '미분류' | '검토 필요' | '최종 선택';
+export type TriageFilter = TriageTier | '전체' | '미분류' | '검토 필요' | '재판단 필요' | '최종 선택';
 export type TriageSort = 'score-desc' | 'score-asc' | 'title';
+
+/**
+ * 자료 한 건이 분류 필터에 맞는지 (분류 탭·라이브러리 공통). 분류는 연구자 판단 우선.
+ * p: 자료가 속한 프로젝트 (없으면 다시 판단 필요 여부는 알 수 없어 false)
+ */
+export function matchTriage(m: Material, p: Project | undefined, tier: TriageFilter, topic = ''): boolean {
+  const e = effectiveTriage(m);
+  const tierOk =
+    tier === '전체'
+      ? true
+      : tier === '미분류'
+        ? !e
+        : tier === '검토 필요'
+          ? (p ? reviewNeeded(m, p) : !m.triage?.final && (!m.triage?.ai || m.triage.ai.tier === '판단 보류'))
+          : tier === '재판단 필요'
+            ? !!p && needsRejudge(m, p)
+            : tier === '최종 선택'
+              ? !!m.triage?.final?.selected
+              : e?.tier === tier;
+  return tierOk && (!topic || (e?.topics ?? []).includes(topic));
+}
+
+/** 연구자가 확정했지만 AI 판단이 이전 관점 기준인 자료 (경고만, 연구자 판단은 바꾸지 않음) */
+export const finalOnStaleView = (m: Material, p: Project | undefined) => !!p && !!m.triage?.final && triageViewState(m, p) === 'stale';
+
+/** 전체 분석 대상으로 넘길 자료: 연구자가 최종 선택한 자료 */
+export const finalSelectedIds = (ms: Material[]) => ms.filter((m) => m.triage?.final?.selected).map((m) => m.id);
 
 /** 분류·주제 필터와 관련도 정렬 (점수는 AI 판단 점수, 없으면 -1로 맨 뒤) */
 export function filterTriage(ms: Material[], p: Project, o: { tier: TriageFilter; topic: string; sort: TriageSort }): Material[] {
   const score = (m: Material) => m.triage?.ai?.score ?? -1;
-  const list = ms.filter((m) => {
-    const e = effectiveTriage(m);
-    const tierOk =
-      o.tier === '전체' ? true : o.tier === '미분류' ? !e : o.tier === '검토 필요' ? reviewNeeded(m, p) : o.tier === '최종 선택' ? !!m.triage?.final?.selected : e?.tier === o.tier;
-    const topicOk = !o.topic || (e?.topics ?? []).includes(o.topic);
-    return tierOk && topicOk;
-  });
+  const list = ms.filter((m) => matchTriage(m, p, o.tier, o.topic));
   return list.sort((a, b) => (o.sort === 'title' ? a.title.localeCompare(b.title, 'ko') : o.sort === 'score-asc' ? score(a) - score(b) : score(b) - score(a)));
 }
 

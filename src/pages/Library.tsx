@@ -9,6 +9,9 @@ import { Card, Empty, MaterialType, Modal, PageHeader, Relevance, StatusBadge } 
 import { ImportExport } from '../components/ImportExport';
 import { FullTextPanel } from '../components/FullTextPanel';
 import { MaterialStatsPanel } from '../components/ProjectPanels';
+import { TriageTag } from '../components/TriagePanel';
+import { matchTriage, type TriageFilter } from '../lib/triage';
+import { TRIAGE_TIERS } from '../types';
 import { useNav } from '../components/ProjectDialog';
 import { useConnections } from '../components/Sidebar';
 import { RelevancePick, RelevanceStatus, useAiRelevance } from '../components/RelevancePick';
@@ -304,6 +307,8 @@ export function Library({ embedded = false }: { embedded?: boolean } = {}) {
   const [q, setQ] = useState('');
   const [src, setSrc] = useState('전체');
   const [view, setView] = useState('전체');
+  const [tri, setTri] = useState<TriageFilter>('전체');
+  const [triTopic, setTriTopic] = useState('');
   const [checked, setChecked] = useState<Set<string>>(new Set());
   const [send, setSend] = useState<'obsidian' | 'drive' | null>(null);
   const [confirmBulkDel, setConfirmBulkDel] = useState(false);
@@ -314,7 +319,9 @@ export function Library({ embedded = false }: { embedded?: boolean } = {}) {
     if (project) setFolder({ kind: 'project', id: project.id });
   }, [project?.id]);
   useEffect(() => setChecked(new Set()), [folder]);
+  useEffect(() => setTriTopic(''), [folder]);
 
+  const projectOf = (m: Material) => state.projects.find((p) => p.id === m.projectId);
   const inFolder = (m: Material) => (folder.kind === 'all' ? true : folder.kind === 'none' ? !m.projectId || !state.projects.some((p) => p.id === m.projectId) : m.projectId === folder.id);
   const folderItems = state.materials.filter(inFolder);
   const list = useMemo(() => {
@@ -323,11 +330,14 @@ export function Library({ embedded = false }: { embedded?: boolean } = {}) {
       (m) =>
         (!s || [m.title, m.topic, ...m.keywords, m.abstract ?? '', m.bib?.author ?? ''].join(' ').toLowerCase().includes(s)) &&
         (src === '전체' || m.sourceType === src) &&
-        (view === '전체' || (view === '작성 완료') === hasMyView(m)),
+        (view === '전체' || (view === '작성 완료') === hasMyView(m)) &&
+        matchTriage(m, projectOf(m), tri, triTopic),
     );
-  }, [folderItems, q, src, view]);
+  }, [folderItems, q, src, view, tri, triTopic]);
 
   const selected = state.materials.find((m) => m.id === state.selectedId && inFolder(m)) ?? null;
+  // 분류 주제 선택지: 프로젝트 폴더면 그 프로젝트의 주제, 전체·미분류 폴더면 모든 프로젝트의 주제
+  const topicOptions = Array.from(new Set((folder.kind === 'project' ? state.projects.filter((p) => p.id === folder.id) : state.projects).flatMap((p) => p.triageTopics ?? [])));
   const checkedItems = state.materials.filter((m) => checked.has(m.id));
   const unfiled = state.materials.filter((m) => !m.projectId || !state.projects.some((p) => p.id === m.projectId)).length;
   const toggle = (id: string) =>
@@ -408,6 +418,21 @@ export function Library({ embedded = false }: { embedded?: boolean } = {}) {
                 <option>작성 필요</option>
               </select>
             </label>
+            <label>
+              AI 분류
+              <select value={tri} onChange={(e) => setTri(e.target.value as TriageFilter)}>
+                {(['전체', ...TRIAGE_TIERS, '미분류', '최종 선택', '재판단 필요'] as TriageFilter[]).map((t) => <option key={t}>{t}</option>)}
+              </select>
+            </label>
+            {topicOptions.length > 0 && (
+              <label>
+                분류 주제
+                <select value={triTopic} onChange={(e) => setTriTopic(e.target.value)}>
+                  <option value="">전체</option>
+                  {topicOptions.map((t) => <option key={t}>{t}</option>)}
+                </select>
+              </label>
+            )}
             <span className="muted small">{list.length} / {folderItems.length}건</span>
           </div>
 
@@ -479,6 +504,7 @@ export function Library({ embedded = false }: { embedded?: boolean } = {}) {
                       <th>유형</th>
                       <th>저자 · 연도</th>
                       <th>관련도</th>
+                      <th>AI 분류</th>
                       <th>서지</th>
                       <th>내 관점</th>
                     </tr>
@@ -496,6 +522,7 @@ export function Library({ embedded = false }: { embedded?: boolean } = {}) {
                         <td><MaterialType m={m} /></td>
                         <td className="small">{[m.bib?.authors?.slice(0, 2).join(', '), m.bib?.year].filter(Boolean).join(' · ') || <span className="muted">-</span>}</td>
                         <td><Relevance value={m.relevance} /></td>
+                        <td><TriageTag m={m} p={projectOf(m)} /></td>
                         <td>{m.bibStatus === '서지정보 입력됨' ? <span className="ok-tag">완성</span> : <span className="warn-tag">확인</span>}</td>
                         <td><ViewTag m={m} /></td>
                       </tr>

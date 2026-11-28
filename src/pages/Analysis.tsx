@@ -759,7 +759,20 @@ export function Analysis() {
         </div>
       )}
 
-      {tab === 'triage' && <TriagePanel project={project} materials={materials} picked={picked} unsavedView={brief.view !== project.defaultView} />}
+      {tab === 'triage' && (
+        <TriagePanel
+          key={project.id}
+          project={project}
+          materials={materials}
+          picked={picked}
+          unsavedView={brief.view !== project.defaultView}
+          onUseSelected={(ids) => {
+            setPicked(new Set(ids));
+            setTab('all');
+            toast(`최종 선택 자료 ${ids.length}건을 전체 분석 대상으로 가져왔습니다. 대상을 확인하고 필요하면 해제한 뒤 직접 실행하세요 (자동 실행 안 함).`, 'info');
+          }}
+        />
+      )}
 
       {tab === 'history' && <OutputList kinds={['전체 분석', '개별 분석']} title="분석 기록 (AI 결과물)" />}
       {pending && (
