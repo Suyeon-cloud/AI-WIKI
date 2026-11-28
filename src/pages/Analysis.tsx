@@ -20,6 +20,7 @@ import { CostConfirm, ModelSelect, useCostSettings } from '../components/CostCon
 import { FullTextPanel, fullTextWarnings } from '../components/FullTextPanel';
 import { SectionPicker } from '../components/SectionPicker';
 import { BaseViewField } from '../components/BaseViewField';
+import { TriagePanel } from '../components/TriagePanel';
 import { VIEW_STATE_LABEL, checkView, viewBlockReason, viewHash, viewState } from '../lib/base-view';
 import { EDITABLE_FIELDS, editedKeys, isEmptyValue, isListKey, latestEdited, originalOf, revertEdit, setEdit, withEdits, type EditKey } from '../lib/analysis-edits';
 import { uid } from '../lib/utils';
@@ -37,7 +38,7 @@ import { OutputList } from '../components/Outputs';
 import { useNav } from '../components/ProjectDialog';
 import { useConnections } from '../components/Sidebar';
 
-type Tab = 'all' | 'one' | 'history';
+type Tab = 'all' | 'one' | 'triage' | 'history';
 
 interface NotesForm {
   myView: string;
@@ -638,6 +639,10 @@ export function Analysis() {
           <b>선택 논문 분석</b>
           <small>한 편을 깊게 분석</small>
         </button>
+        <button role="tab" aria-selected={tab === 'triage'} className={tab === 'triage' ? 'active' : ''} onClick={() => setTab('triage')}>
+          <b>자료 분류 · 선별</b>
+          <small>핵심·보조 자료 가려내기</small>
+        </button>
         <button role="tab" aria-selected={tab === 'history'} className={tab === 'history' ? 'active' : ''} onClick={() => setTab('history')}>
           <b>분석 기록</b>
           <small>저장된 AI 결과물</small>
@@ -753,6 +758,8 @@ export function Analysis() {
           </div>
         </div>
       )}
+
+      {tab === 'triage' && <TriagePanel project={project} materials={materials} picked={picked} unsavedView={brief.view !== project.defaultView} />}
 
       {tab === 'history' && <OutputList kinds={['전체 분석', '개별 분석']} title="분석 기록 (AI 결과물)" />}
       {pending && (

@@ -895,3 +895,20 @@ input[type='radio'], input[type='checkbox'], input[type='range'] { width: auto; 
 .base-view-guide { font-size: 13px; }
 .base-view-guide summary { cursor: pointer; color: var(--accent); }
 .base-view-guide ol { margin: 8px 0; padding-left: 20px; line-height: 1.7; }
+
+/* 자료 분류 · 선별 */
+.triage-run { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
+.triage-scope { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; }
+.triage-plan { line-height: 1.7; margin: 10px 0 6px; }
+.triage-summary { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+.stat-chip { border: 1px solid var(--line-2); background: var(--panel); border-radius: 999px; padding: 4px 11px; font-size: 12px; cursor: pointer; color: var(--text); }
+.stat-chip b { margin-left: 4px; }
+.stat-chip.active { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+.triage-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 10px; }
+.triage-table td { vertical-align: top; }
+.chip-toggle { border: 1px solid var(--line); cursor: pointer; font: inherit; font-size: 12px; }
+.tier-core { color: #1f6b44; }
+.tier-sub { color: #2f5d9c; }
+.tier-low { color: #7a7873; }
+.tier-hold { color: #a35a00; }
+.stat-chip.tier-core b, .stat-chip.tier-sub b, .stat-chip.tier-low b, .stat-chip.tier-hold b { color: inherit; }

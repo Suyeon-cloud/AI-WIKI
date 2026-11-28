@@ -18,7 +18,7 @@ import { nextRecoveryAcks, recoveryAckKey, recoveryKey, visibleRecovery, type Re
 import { checkCitations, extractCitations, matchCitation } from '../src/lib/cite-check';
 import { normalizeAiOutput, normalizeEvent, normalizeProject, normalizeThesis } from '../src/lib/projects';
 import { checkView, viewBlockReason, viewHash, viewState } from '../src/lib/base-view';
-import { TRIAGE_BATCH, TRIAGE_BATCH_INPUT_TOKENS, effectiveTriage, parseTriageBatch, planTriage, runTriage, triageSource, triageViewState, withAiTriage, withFinalTriage, withoutFinalTriage, type TriageGenerate } from '../src/lib/triage';
+import { TRIAGE_BATCH, TRIAGE_BATCH_INPUT_TOKENS, effectiveTriage, filterTriage, needsRejudge, parseTriageBatch, perCallOverLimit, planTriage, reviewNeeded, runTriage, triageSource, triageSummary, triageViewState, withAiTriage, withFinalTriage, withResearcherEdit, withoutFinalTriage, type TriageGenerate } from '../src/lib/triage';
 import type { TriageAi } from '../src/types';
 import { applySaveRecord, changedProjects, eventLabel, formatSave, MAX_EVENTS, parseSave, recordSaves, type SaveChange } from '../src/lib/project-history';
 import { SaveLoop } from '../src/lib/save-loop';
@@ -1571,6 +1571,28 @@ async function fulltextTests() {
   ok(!r4.completed && calls.length === before && r4.error!.includes('4,000자') && planTriage(tms, { ...tp, defaultView: '' }, 'claude-haiku-5-5', DEFAULT_COST).blocked !== null, '기본 관점 4,000자 미달이면 AI 호출 없이 차단');
   ok(normalizeMaterial({ id: 'bt', title: 't', sourceType: 'PDF', createdAt: '2026-01-01T00:00:00.000Z', triage: { ai: { tier: '이상', score: 1 }, final: { tier: '핵심' } } })!.triage === undefined, '형식이 잘못된 분류 기록은 버림 (자료 자체는 유지)');
   ok(normalizeMaterial({ id: 'nt', title: 't', sourceType: 'PDF', createdAt: '2026-01-01T00:00:00.000Z' })!.triage === undefined, '기존 자료(분류 없음)는 그대로');
+
+  section('17-14. 분류 검토 화면 계산: 현황·필터·정렬·연구자 수정·재판단 표시·단가 단위');
+  const rv = [...restored, normalizeMaterial({ id: 'u0', title: '미분류 자료', sourceType: 'PDF', createdAt: '2026-01-01T00:00:00.000Z', abstract: longAbs })!];
+  const sm = triageSummary(rv, tp);
+  ok(sm.total === 6 && sm.classified === 5 && sm.unclassified === 1 && sm.byTier['핵심'] === 1 && sm.byTier['판단 보류'] === 2, `현황: 전체 6 · 분류 5 · 미분류 1 · 핵심 ${sm.byTier['핵심']} · 판단 보류 ${sm.byTier['판단 보류']}`);
+  ok(sm.review === 3 && sm.selected === 0, '검토 필요 = 미분류 1 + 판단 보류 2, 최종 선택 0');
+  eq(filterTriage(rv, tp, { tier: '전체', topic: '', sort: 'score-desc' }).map((m) => m.id), ['t0', 't1', 't4', 't2', 't3', 'u0'], '관련도 높은 순 (점수 없는 자료는 뒤)');
+  eq(filterTriage(rv, tp, { tier: '판단 보류', topic: '', sort: 'score-desc' }).map((m) => m.id), ['t2', 't3'], '분류 필터');
+  eq(filterTriage(rv, tp, { tier: '전체', topic: '이미지', sort: 'score-asc' }).map((m) => m.id), ['t1', 't4', 't0'], '주제 필터 + 낮은 순');
+  eq(filterTriage(rv, tp, { tier: '미분류', topic: '', sort: 'title' }).map((m) => m.id), ['u0'], '미분류 필터');
+  const ed = normalizeMaterial({ ...rv[1], triage: withResearcherEdit(rv[1], { tier: '핵심' }) })!;
+  ok(ed.triage!.ai!.tier === '보조' && ed.triage!.final!.tier === '핵심' && ed.triage!.final!.topics.join() === '이미지' && !ed.triage!.final!.selected, '연구자 분류 수정: AI 판단 보존, 주제는 AI 값 이어받음');
+  const ed2 = normalizeMaterial({ ...ed, triage: withResearcherEdit(ed, { selected: true }) })!;
+  ok(ed2.triage!.final!.tier === '핵심' && ed2.triage!.final!.selected && triageSummary([ed2], tp).selected === 1, '최종 선택은 앞서 고친 분류를 유지');
+  const ed3 = normalizeMaterial({ ...rv[0], triage: withResearcherEdit(rv[0], { topics: ['오디오', '영상'] }) })!;
+  ok(ed3.triage!.final!.topics.join() === '오디오,영상' && ed3.triage!.ai!.topics.join() === '이미지', '연구자 주제 수정');
+  ok(filterTriage([ed2, rv[2]], tp, { tier: '최종 선택', topic: '', sort: 'score-desc' }).length === 1 && !reviewNeeded(ed2, tp), '최종 선택 필터 · 연구자 확정 자료는 검토 필요에서 제외');
+  ok(!needsRejudge(rv[0], tp) && needsRejudge(rv[0], { ...tp, triageTopics: ['이미지', '평가'] }) && needsRejudge(rv[0], { ...tp, defaultView: viewB }), '다시 판단 필요: 주제 목록·관점이 바뀌면 표시 (자동 재판단 없음)');
+  ok(needsRejudge(normalizeMaterial({ ...rv[0], abstract: longAbs + '수정' })!, tp), '자료 내용이 바뀌어도 다시 판단 필요');
+  ok(perCallOverLimit(planMany, 60_000) === false && perCallOverLimit({ calls: [{ label: 'x', inputTokens: 70_000, maxOutputTokens: 1 }] }, 60_000), '입력 한도는 호출 1번 기준 (전체 합계로 경고하지 않음)');
+  ok(Math.abs(costUsd('claude-haiku-5-5', 100_000, 0) - DEFAULT_COST.prices['claude-haiku-5-5'].input / 10) < 1e-12 && planMany.calls.every((c) => c.inputTokens < (DEFAULT_COST.prices['claude-haiku-5-5'].tierAbove ?? Infinity)) && Math.abs(costUsd('claude-sonnet-5-5', 0, 1_000_000) - DEFAULT_COST.prices['claude-sonnet-5-5'].output) < 1e-12, '단가 단위 = 100만 토큰당 USD (입력·출력 각각), 분류 호출은 Haiku 고가 구간(호출당 10만 토큰 초과) 아래');
+  ok(estimateTokens('가나다') === 3 && estimateTokens('abcdefg') === 2, '토큰 어림: 한글 1자≈1토큰, 그 외 3.5자≈1토큰');
   }
   const noLim = { ...aiA, limitations: undefined, citationCandidate: '' };
   ok(isEmptyValue(originalOf(noLim, 'limitations')) && isEmptyValue(originalOf(noLim, 'citationCandidate')), 'AI 결과가 빈 항목 감지');

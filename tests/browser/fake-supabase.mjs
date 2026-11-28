@@ -55,7 +55,8 @@ const send = (res, status, body, headers = {}) => {
   res.writeHead(status, { 'content-type': 'application/json', 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': 'GET,POST,PATCH,DELETE,OPTIONS', 'access-control-expose-headers': 'content-range', ...headers });
   res.end(body === undefined ? '' : JSON.stringify(body));
 };
-const readBody = (req) => new Promise((ok) => { let s = ''; req.on('data', (c) => (s += c)); req.on('end', () => ok(s ? JSON.parse(s) : null)); });
+// 여러 조각으로 온 본문은 바이트로 모은 뒤 한 번에 UTF-8로 읽는다 (한글이 조각 경계에서 깨지지 않게)
+const readBody = (req) => new Promise((ok) => { const parts = []; req.on('data', (c) => parts.push(c)); req.on('end', () => { const s = Buffer.concat(parts).toString('utf8'); ok(s ? JSON.parse(s) : null); }); });
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.mjs': 'text/javascript', '.pdf': 'application/pdf', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json', '.woff2': 'font/woff2' };
 
 createServer(async (req, res) => {
@@ -94,6 +95,8 @@ createServer(async (req, res) => {
   // ── 검증용 ──
   if (p === '/__state') return send(res, 200, { revision: db.meta.revision, events: db.meta.state.events, materials: [...db.materials.keys()], log: db.log });
   if (p === '/__fail-next') { db.failNext = 1; return send(res, 200, { ok: true }); }
+  if (p === '/__ai-delay') { db.aiDelay = Number(url.searchParams.get('ms') ?? 0); return send(res, 200, { ok: true }); }
+  if (p === '/__ai-fail-next') { db.aiFailNext = 1; return send(res, 200, { ok: true }); }
   if (p === '/__material') return send(res, 200, db.materials.get(url.searchParams.get('id') ?? '')?.data ?? null);
   // Storage 버킷이 아직 없는 상태 (마이그레이션 미적용) — 앱은 이 기기에만 저장해야 한다
   if (p.startsWith('/storage/')) return send(res, 400, { statusCode: '404', error: 'Bucket not found', message: 'Bucket not found' });
@@ -110,6 +113,15 @@ createServer(async (req, res) => {
     const data = sample(b.schema);
     if (props.includes('evidence') && firstChunk) data.evidence = [{ section: firstChunk[1], quote: firstChunk[2].slice(0, 60), point: '가상 근거' }, { section: 'x', quote: '원문에 없는 가상 인용 문장입니다', point: '' }];
     if (props.includes('themes')) Object.assign(data, { themes: [], debates: [], gaps: [], materialNotes: [] });
+    // 자료 분류: 요청한 자료 id마다 순서대로 핵심·보조·관련성 낮음·판단 보류를 돌려준다 (분류 주제 목록의 첫 주제 배정)
+    if (b.schema?.properties?.results?.items?.properties?.tier) {
+      const ids = [...c.matchAll(/<자료 id="(\d+)">/g)].map((m) => m[1]);
+      const topic = (c.match(/분류 주제 목록: ([^\n(]+)/) ?? [])[1]?.split(' / ')[0]?.trim();
+      const tiers = ['핵심', '보조', '관련성 낮음', '판단 보류'];
+      data.results = ids.map((id, i) => ({ id, tier: tiers[i % 4], score: [88, 60, 20, 45][i % 4], topics: topic ? [topic] : [], reason: `가상 판단 근거 ${id}`, holdReason: i % 4 === 3 ? '판단 애매' : '' }));
+    }
+    if (db.aiDelay) await new Promise((r) => setTimeout(r, db.aiDelay));
+    if (db.aiFailNext) { db.aiFailNext = 0; res.writeHead(200, { 'content-type': 'application/x-ndjson; charset=utf-8' }); res.end(JSON.stringify({ type: 'error', error: '가상 AI 오류' }) + '\n'); return; }
     res.writeHead(200, { 'content-type': 'application/x-ndjson; charset=utf-8' });
     res.end([{ type: 'text', text: JSON.stringify(data) }, { type: 'done', model: b.model, usage: { inputTokens: Math.ceil(String(b.content).length / 2), outputTokens: 900 } }].map((x) => JSON.stringify(x)).join('\n') + '\n');
     return;

@@ -422,3 +422,76 @@ export function effectiveTriage(m: Material): { tier: TriageTier; topics: string
 
 /** AI 판단이 어느 관점 기준인지 (관점이 바뀌어도 자동으로 다시 판단하지 않는다) */
 export const triageViewState = (m: Material, p: Project): ViewState => viewState(m.triage?.ai?.viewHash, p.defaultView);
+
+/* ───────── 검토 화면용 계산 (AI 호출 없음) ───────── */
+
+/** 다시 판단할 필요가 있는지: 이전 관점 기준이거나, 자료 내용·주제 목록이 바뀌어 지문이 달라짐 (자동으로 다시 판단하지는 않음) */
+export function needsRejudge(m: Material, p: Project): boolean {
+  const ai = m.triage?.ai;
+  if (!ai) return false;
+  return triageViewState(m, p) !== 'current' || ai.key !== triageKey(m, p, ai.model ?? '');
+}
+
+/** 연구자 검토가 필요한 자료: 연구자 판단이 없고, (미분류 · 판단 보류 · 다시 판단 필요) */
+export const reviewNeeded = (m: Material, p: Project) => !m.triage?.final && (!m.triage?.ai || m.triage.ai.tier === '판단 보류' || needsRejudge(m, p));
+
+export interface TriageSummary {
+  total: number;
+  classified: number;
+  selected: number;
+  review: number;
+  unclassified: number;
+  byTier: Record<TriageTier, number>;
+}
+
+export function triageSummary(ms: Material[], p: Project): TriageSummary {
+  const byTier = Object.fromEntries(TRIAGE_TIERS.map((t) => [t, 0])) as Record<TriageTier, number>;
+  let classified = 0;
+  let selected = 0;
+  let review = 0;
+  for (const m of ms) {
+    const e = effectiveTriage(m);
+    if (e) {
+      classified++;
+      byTier[e.tier]++;
+      if (m.triage?.final?.selected) selected++;
+    }
+    if (reviewNeeded(m, p)) review++;
+  }
+  return { total: ms.length, classified, selected, review, unclassified: ms.length - classified, byTier };
+}
+
+export type TriageFilter = TriageTier | '전체' | '미분류' | '검토 필요' | '최종 선택';
+export type TriageSort = 'score-desc' | 'score-asc' | 'title';
+
+/** 분류·주제 필터와 관련도 정렬 (점수는 AI 판단 점수, 없으면 -1로 맨 뒤) */
+export function filterTriage(ms: Material[], p: Project, o: { tier: TriageFilter; topic: string; sort: TriageSort }): Material[] {
+  const score = (m: Material) => m.triage?.ai?.score ?? -1;
+  const list = ms.filter((m) => {
+    const e = effectiveTriage(m);
+    const tierOk =
+      o.tier === '전체' ? true : o.tier === '미분류' ? !e : o.tier === '검토 필요' ? reviewNeeded(m, p) : o.tier === '최종 선택' ? !!m.triage?.final?.selected : e?.tier === o.tier;
+    const topicOk = !o.topic || (e?.topics ?? []).includes(o.topic);
+    return tierOk && topicOk;
+  });
+  return list.sort((a, b) => (o.sort === 'title' ? a.title.localeCompare(b.title, 'ko') : o.sort === 'score-asc' ? score(a) - score(b) : score(b) - score(a)));
+}
+
+/** 연구자가 분류·주제를 고침 (최종 선택 여부는 유지, AI 판단은 그대로) */
+export function withResearcherEdit(m: Material, patch: { tier?: TriageTier; topics?: string[]; selected?: boolean; note?: string }, now = new Date()): MaterialTriage {
+  const base = effectiveTriage(m);
+  const cur = m.triage?.final;
+  return withFinalTriage(
+    m,
+    {
+      tier: patch.tier ?? cur?.tier ?? base?.tier ?? '판단 보류',
+      topics: patch.topics ?? cur?.topics ?? base?.topics ?? [],
+      selected: patch.selected ?? cur?.selected ?? false,
+      note: patch.note ?? cur?.note,
+    },
+    now,
+  );
+}
+
+/** 계획의 입력 한도 확인은 호출 1번 기준 (전체 합계가 아님) */
+export const perCallOverLimit = (plan: Pick<TriagePlan, 'calls'>, maxInputTokens: number) => plan.calls.some((c) => c.inputTokens > maxInputTokens);
