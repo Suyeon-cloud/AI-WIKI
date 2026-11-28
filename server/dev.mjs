@@ -1,6 +1,7 @@
 import { Readable } from 'node:stream';
 import { createClaudeHandler } from './claude.mjs';
 import { createKciHandler } from './kci.mjs';
+import { createOaPdfHandler } from './oa-pdf.mjs';
 export function aiServerPlugin(env) {
   const route = (handle) => async (req, res) => {
     const abort = new AbortController();
@@ -17,5 +18,6 @@ export function aiServerPlugin(env) {
   return { name: 'local-api-server', configureServer(server) {
     server.middlewares.use('/api/claude', route(createClaudeHandler(env)));
     server.middlewares.use('/api/kci', route(createKciHandler(env)));
+    server.middlewares.use('/api/oa-pdf', route(createOaPdfHandler(env)));
   } };
 }

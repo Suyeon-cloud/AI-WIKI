@@ -5,7 +5,7 @@
  * - 기존 원문(fulltext)과 분석 결과는 건드리지 않는다
  */
 import type { Material, PdfProvider, PdfSource, PdfStatus } from '../types';
-import { PDF_PROVIDERS, PDF_STATUSES } from '../types';
+import { PDF_MATCHES, PDF_PROVIDERS, PDF_STATUSES } from '../types';
 import { normalizeDoi } from './citation';
 
 export const PDF_STATUS_LABEL: Record<PdfStatus, string> = {
@@ -76,6 +76,7 @@ export function normPdfSource(x: unknown): PdfSource | undefined {
     checkedAt,
     ...(iso(x.savedAt) ? { savedAt: iso(x.savedAt) } : {}),
     ...(str(x.message) ? { message: str(x.message) } : {}),
+    ...(PDF_MATCHES.find((v) => v === x.match) ? { match: x.match as PdfSource['match'] } : {}),
   };
   return out;
 }

@@ -22,6 +22,7 @@ import { TRIAGE_BATCH, TRIAGE_BATCH_INPUT_TOKENS, effectiveTriage, filterTriage,
 import type { TriageAi } from '../src/types';
 import { addedSincePicks, picksPatch, restorePicks } from '../src/lib/analysis-picks';
 import { materialDoi, normPdfSource, planPdfFetch, withPdfSource } from '../src/lib/pdf-source';
+import { checkOaPdfs, manualLinks, pdfDois, requestOaPdf, verifyPdfIdentity, type OaResponse } from '../src/lib/oa-pdf';
 import { applySaveRecord, changedProjects, eventLabel, formatSave, MAX_EVENTS, parseSave, recordSaves, type SaveChange } from '../src/lib/project-history';
 import { SaveLoop } from '../src/lib/save-loop';
 import { analyzeTemplate, TEMPLATE_LIMITS, TemplateError, toHwpxTemplate } from '../src/lib/hwpx-template';
@@ -1664,6 +1665,70 @@ async function fulltextTests() {
   ok(upd.pdfSource!.status === 'restricted' && upd.pdfSource!.checkedAt === '2026-11-21T00:00:00.000Z' && upd.fulltext === undefined && upd.analysis === undefined, '상태 갱신은 pdfSource만 바꿈 (원문·분석 결과 보존)');
   const withAll = normalizeMaterial({ ...pdfMs[0], analysis: aiA, pdfSource: withPdfSource(pdfMs[0], { status: 'saved' }) })!;
   ok(withAll.fulltext?.hash === 'h' && withAll.analysis?.summary === aiA.summary, '기존 원문·분석 결과와 함께 저장·복원');
+
+  {
+  section('17-18. 공개 원문 PDF: 서버 응답 읽기 · 원문 일치 검증 · 같은 DOI 처리 (가짜 응답)');
+  const metaHeader = (o: object) => btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(o))));
+  const pdfResp = (meta: object) => new Response(new Blob(['%PDF-1.7 fake']), { status: 200, headers: { 'Content-Type': 'application/pdf', 'X-OA-Meta': metaHeader(meta) } });
+  let sentBody = '';
+  const oar1 = await requestOaPdf('10.1234/abc', { token: 't', fetch: (async (_u: string, o: RequestInit) => { sentBody = String(o.body); return pdfResp({ provider: 'openalex', doi: '10.1234/abc', title: '가상 논문', pdfUrl: 'https://repo.example.org/a.pdf', license: 'cc-by' }); }) as unknown as typeof fetch });
+  ok(oar1.kind === 'pdf' && oar1.meta.title === '가상 논문' && oar1.meta.license === 'cc-by' && JSON.parse(sentBody).doi === '10.1234/abc' && Object.keys(JSON.parse(sentBody)).join() === 'doi', 'PDF 응답·메타(한글 포함) 읽기, 서버에는 DOI만 보냄');
+  const oar2 = await requestOaPdf('10.1234/abc', { token: 't', fetch: (async () => Response.json({ provider: 'openalex', status: 'restricted', message: '접근 제한', landingUrl: 'https://journal.example.org/a' })) as unknown as typeof fetch });
+  ok(oar2.kind === 'result' && oar2.status === 'restricted' && oar2.meta.landingUrl === 'https://journal.example.org/a', '접근 제한 결과와 소개 페이지');
+  const oar3 = await requestOaPdf('10.1234/abc', { token: 't', fetch: (async () => new Response(JSON.stringify({ error: '요청이 너무 많습니다.' }), { status: 429, headers: { 'Content-Type': 'application/json', 'Retry-After': '30' } })) as unknown as typeof fetch });
+  ok(oar3.kind === 'result' && oar3.status === 'error' && oar3.retryAfter === 30, '요청 제한(429)은 오류 + 다시 시도 시각');
+  const oar4 = await requestOaPdf('10.1234/abc', { token: 't', fetch: (async () => { throw new Error('net'); }) as unknown as typeof fetch });
+  ok(oar4.kind === 'result' && oar4.status === 'error', '연결 실패는 오류');
+
+  const om = (id: string, title: string, doi = '10.1234/abc', extra: Record<string, unknown> = {}) => normalizeMaterial({ id, title, sourceType: 'PDF', createdAt: '2026-11-01T00:00:00.000Z', bib: { type: 'journal', author: '', year: '', publisher: '', doi }, ...extra })!;
+  const paper = om('p1', 'AI 미디어 큐레이션을 활용한 한중 언어문화 교육 연구');
+  const page1 = (extra = '') => `한국외국어교육학회 2026\n${extra}\nAI 미디어 큐레이션을 활용한 한중 언어문화 교육 연구\n홍길동`;
+  eq(verifyPdfIdentity(paper, '10.1234/abc', [page1('DOI: https://doi.org/10.1234/ABC.')]).match, 'doi', 'PDF의 DOI가 같으면 일치');
+  const wrong = verifyPdfIdentity(paper, '10.1234/abc', [page1('DOI: 10.9999/other')]);
+  ok(wrong.match === 'mismatch' && wrong.coverage === 1 && /다릅니다/.test(wrong.reason), '명백한 DOI 불일치는 제목이 같아도 불일치 (자동 등록 안 함)');
+  eq(verifyPdfIdentity(paper, '10.1234/abc', [page1()]).match, 'title', 'DOI가 없으면 제목으로 확인 (일치)');
+  eq(verifyPdfIdentity(paper, '10.1234/abc', ['AI 미디어 큐레이션 교육 연구 동향과 과제']).match, 'review', '제목이 일부만 맞으면 확인 필요');
+  eq(verifyPdfIdentity(paper, '10.1234/abc', ['완전히 다른 화학 공정 논문의 첫 쪽입니다']).match, 'mismatch', '제목이 맞지 않으면 불일치');
+  eq(verifyPdfIdentity(paper, '10.1234/abc', [page1(), '본문 2쪽', '참고문헌 Kim (2020) 10.5555/ref.1 ; Lee 10.6666/ref.2']).match, 'title', '3쪽 참고문헌의 다른 DOI(표시 없음)는 이 논문의 DOI로 보지 않음');
+  eq(pdfDois(['doi.org/10.1234/ABC.', 'x DOI：10.1234/abc;']), ['10.1234/abc'], 'PDF DOI 정리 (대소문자·끝 문장부호·doi.org 주소)');
+
+  // 묶음 확인: 같은 DOI는 한 번만 받고 모든 관련 자료에 기록
+  const ms2 = [paper, om('p1-copy', '같은 논문 사본'), om('p2', 'Restricted Paper Title Example', '10.2222/rrr'), om('p3', 'No OA Paper Title Example', '10.3333/nnn'), om('p4', '다른 논문이 온 경우의 제목 예시', '10.4444/www'), om('p5', '읽을 수 없는 PDF 자료 제목', '10.5555/bad')];
+  const plan2 = planPdfFetch(ms2);
+  eq(plan2.duplicate, [{ id: 'p1-copy', of: 'p1' }], '같은 DOI 사본은 묶음');
+  const asked: string[] = [];
+  const fakeReq = async (doi: string): Promise<OaResponse> => {
+    asked.push(doi);
+    if (doi === '10.2222/rrr') return { kind: 'result', status: 'restricted', message: '접근 제한', meta: { doi, landingUrl: 'https://pub.example.org/rrr' } };
+    if (doi === '10.3333/nnn') return { kind: 'result', status: 'not_found', message: '공개 원문 없음', meta: { doi } };
+    return { kind: 'pdf', blob: new Blob([`%PDF-${doi}`]), meta: { provider: 'openalex', doi, pdfUrl: `https://repo.example.org/${doi}.pdf`, license: 'cc-by', oaStatus: 'green' } };
+  };
+  const pagesOf = async (b: Blob) => {
+    const t = await b.text();
+    if (t.includes('10.5555/bad')) throw new Error('encrypted');
+    if (t.includes('10.4444/www')) return ['DOI: 10.4444/zzz 엉뚱한 논문'];
+    return [page1('DOI: 10.1234/abc')];
+  };
+  const seenResults: string[] = [];
+  const res2 = await checkOaPdfs(ms2, plan2, { request: fakeReq, readPages: pagesOf, sha256: async () => 'b'.repeat(64), now: () => new Date('2026-11-25T00:00:00Z'), onResult: (id) => seenResults.push(id) });
+  eq(asked, ['10.1234/abc', '10.2222/rrr', '10.3333/nnn', '10.4444/www', '10.5555/bad'], '같은 DOI는 한 번만 요청');
+  eq([...res2.sources.keys()].sort(), ['p1', 'p1-copy', 'p2', 'p3', 'p4', 'p5'], '관련 자료 모두 상태 기록 (사본 포함, 누락 없음)');
+  ok(seenResults.length === 6, '자료별 결과를 바로 알림 (호출 측 저장용)');
+  const s = (id: string) => res2.sources.get(id)!;
+  ok(s('p1').status === 'found' && s('p1').match === 'doi' && s('p1').sha256 === 'b'.repeat(64) && s('p1').license === 'cc-by' && res2.pdfs.has('p1'), '일치: 찾음(저장 전) + 해시·라이선스, PDF 전달');
+  ok(s('p1-copy').status === 'found' && /같은 DOI 자료와 함께/.test(s('p1-copy').message!) && res2.pdfs.has('p1-copy'), '사본도 같은 결과 기록');
+  ok(s('p2').status === 'restricted' && s('p2').landingUrl === 'https://pub.example.org/rrr' && s('p3').status === 'not_found', '접근 제한 · 공개 원문 없음 구분');
+  ok(s('p4').status === 'mismatch' && s('p4').match === 'mismatch' && !res2.pdfs.has('p4'), 'DOI가 다른 PDF는 불일치 (전달하지 않음)');
+  ok(s('p5').status === 'error' && /읽지 못/.test(s('p5').message!), '읽을 수 없는 PDF는 오류');
+  eq(manualLinks(ms2[2], s('p2')), ['https://pub.example.org/rrr', 'https://doi.org/10.2222/rrr'], '수동 등록 링크: 소개 페이지 → DOI 주소');
+  const back2 = normalizeMaterial(JSON.parse(JSON.stringify({ ...ms2[0], pdfSource: s('p1') })))!;
+  ok(back2.pdfSource!.match === 'doi' && back2.pdfSource!.status === 'found', '확인 결과 저장·복원 (일치 방식 포함)');
+  ok(planPdfFetch([{ ...ms2[2], pdfSource: s('p2') }, { ...ms2[3], pdfSource: s('p3') }, { ...ms2[5], pdfSource: s('p5') }]).todo.map((t) => t.id).join() === 'p5', '다시 실행하면 오류 자료만 재시도 (접근 제한·공개 원문 없음은 확인 완료)');
+  const ac2 = new AbortController();
+  ac2.abort();
+  const stopped = await checkOaPdfs(ms2, plan2, { request: fakeReq, readPages: pagesOf, sha256: async () => '', signal: ac2.signal });
+  ok(stopped.stopped && stopped.sources.size === 0, '중단하면 요청하지 않음');
+  }
   }
   const noLim = { ...aiA, limitations: undefined, citationCandidate: '' };
   ok(isEmptyValue(originalOf(noLim, 'limitations')) && isEmptyValue(originalOf(noLim, 'citationCandidate')), 'AI 결과가 빈 항목 감지');

@@ -120,6 +120,9 @@ export const PDF_STATUSES = ['pending', 'found', 'saved', 'mismatch', 'restricte
 export type PdfStatus = (typeof PDF_STATUSES)[number];
 export const PDF_PROVIDERS = ['openalex', 'unpaywall', 'semantic_scholar', 'crossref', 'manual'] as const;
 export type PdfProvider = (typeof PDF_PROVIDERS)[number];
+/** 원문 일치 확인: DOI 일치 · 제목 일치 · 확인 필요 · 불일치 */
+export const PDF_MATCHES = ['doi', 'title', 'review', 'mismatch'] as const;
+export type PdfMatch = (typeof PDF_MATCHES)[number];
 /** 공개 원문 탐색·저장 기록 (원문 텍스트는 fulltext, PDF 파일은 연구자 Drive에 보관) */
 export interface PdfSource {
   status: PdfStatus;
@@ -135,6 +138,7 @@ export interface PdfSource {
   checkedAt: string; // 마지막 확인 시각
   savedAt?: string; // 원문 저장 시각
   message?: string; // 실패·제한 사유
+  match?: PdfMatch; // 원문 일치 확인 결과
 }
 
 export const TRIAGE_TIERS = ['핵심', '보조', '관련성 낮음', '판단 보류'] as const;
