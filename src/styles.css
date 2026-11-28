@@ -872,3 +872,12 @@ input[type='radio'], input[type='checkbox'], input[type='range'] { width: auto; 
 .section-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; margin: 36px 0 18px; padding-top: 22px; border-top: 2px solid var(--line); scroll-margin-top: 12px; }
 .section-head h2 { font-size: 21px; letter-spacing: -0.02em; }
 .section-head p { margin: 6px 0 0; color: var(--muted); line-height: 1.6; }
+
+/* 예전 대시보드 패널 (연구 설정 · 라이브러리 영역) */
+.table-scroll { overflow-x: auto; }
+.folder-button { display: inline-flex; align-items: center; gap: 8px; }
+.stats-panel { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); padding: 12px 18px; margin-bottom: 18px; }
+.stats-panel > summary { cursor: pointer; display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px; list-style-position: inside; }
+.stats-panel[open] > summary { margin-bottom: 14px; }
+.stats-panel .stats { grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); }
+.stats-panel .card { box-shadow: none; }

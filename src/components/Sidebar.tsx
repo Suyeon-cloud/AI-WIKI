@@ -9,7 +9,6 @@ import { useNav } from './ProjectDialog';
 
 export const NAV: { key: PageKey; label: string; icon: string; step?: number }[] = [
   { key: 'home', label: '시작하기', icon: '⌂' },
-  { key: 'dashboard', label: '대시보드', icon: '▦' },
   { key: 'collect', label: '자료 수집 · 라이브러리', icon: '＋', step: 1 },
   { key: 'analysis', label: 'AI 분석', icon: '◎', step: 2 },
   { key: 'references', label: '참고문헌', icon: '❝', step: 3 },
@@ -17,13 +16,13 @@ export const NAV: { key: PageKey; label: string; icon: string; step?: number }[]
   { key: 'settings', label: '연구 설정', icon: '⚙' },
 ];
 
-/** 주소의 #화면 이름 → 화면 (없거나 모르는 이름이면 시작하기). #library는 자료 수집 페이지의 라이브러리 영역 */
+/** 주소의 #화면 이름 → 화면 (없거나 모르는 이름이면 시작하기). #library = 자료 수집 페이지의 라이브러리 영역, #dashboard = 연구 설정의 프로젝트 목록 */
 export const pageFromHash = (): PageKey => {
   const h = window.location.hash.slice(1) as PageKey;
-  return h === 'library' || NAV.some((n) => n.key === h) ? h : 'home';
+  return h === 'library' || h === 'dashboard' || NAV.some((n) => n.key === h) ? h : 'home';
 };
-/** 메뉴에서 켜 둘 항목 (라이브러리는 자료 수집 메뉴) */
-export const navKeyOf = (p: PageKey): PageKey => (p === 'library' ? 'collect' : p);
+/** 메뉴에서 켜 둘 항목 (라이브러리는 자료 수집, 예전 대시보드는 연구 설정의 프로젝트 목록) */
+export const navKeyOf = (p: PageKey): PageKey => (p === 'library' ? 'collect' : p === 'dashboard' ? 'settings' : p);
 
 /** 외부 연결 상태가 바뀌면 다시 그린다 */
 export function useConnections() {

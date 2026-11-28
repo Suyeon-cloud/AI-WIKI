@@ -8,6 +8,7 @@ import { sendToDrive, sendToObsidian } from '../lib/sync';
 import { Card, Empty, MaterialType, Modal, PageHeader, Relevance, StatusBadge } from '../components/ui';
 import { ImportExport } from '../components/ImportExport';
 import { FullTextPanel } from '../components/FullTextPanel';
+import { MaterialStatsPanel } from '../components/ProjectPanels';
 import { useNav } from '../components/ProjectDialog';
 import { useConnections } from '../components/Sidebar';
 import { RelevancePick, RelevanceStatus, useAiRelevance } from '../components/RelevancePick';
@@ -348,6 +349,9 @@ export function Library({ embedded = false }: { embedded?: boolean } = {}) {
           </div>
           <button className="btn btn-sm" onClick={() => document.querySelector('.main')?.scrollTo({ top: 0, behavior: 'smooth' })}>↑ 자료 수집으로</button>
         </div>
+      ) : null}
+      {embedded ? (
+        <MaterialStatsPanel />
       ) : (
         <PageHeader
           title="자료 라이브러리"

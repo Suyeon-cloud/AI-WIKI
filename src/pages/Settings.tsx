@@ -13,6 +13,7 @@ import { useNav } from '../components/ProjectDialog';
 import { useConnections } from '../components/Sidebar';
 import { vaultBaseDir } from '../lib/obsidian';
 import { folderName } from '../lib/projects';
+import { ActivityPanel, FolderButton, ProjectListPanel } from '../components/ProjectPanels';
 
 function AiSettings() {
   const { toast } = useStore();
@@ -122,11 +123,13 @@ export function Settings() {
 
   return (
     <>
-      <PageHeader title="연구 설정" desc="프로젝트 정보와 데이터 백업·복원을 관리합니다. Claude API·Google Drive·Obsidian 연결은 오른쪽 위 ⚙ 설정에서 합니다." />
+      <PageHeader title="연구 설정" desc="프로젝트 목록·전환·활동 이력과 데이터 백업·복원을 관리합니다. Claude API·Google Drive·Obsidian 연결은 오른쪽 위 ⚙ 설정에서 합니다." />
+
+      <ProjectListPanel />
 
       <div className="settings-layout">
         <div>
-          <Card title="현재 프로젝트" extra={project && <button className="btn btn-sm" onClick={() => nav.editProject(project)}>정보 수정</button>}>
+          <Card title="현재 프로젝트" extra={project && <><FolderButton p={project} /><button className="btn btn-sm" onClick={() => nav.editProject(project)}>정보 수정</button></>}>
             {project ? (
               <dl className="meta">
                 <dt>이름</dt><dd>{project.name}</dd>
@@ -160,6 +163,7 @@ export function Settings() {
               Claude API {conn.ai ? '연결됨' : '설정 필요'} · Google Drive {conn.drive ? '연결됨' : '미연결'} · Obsidian {conn.obsidian ? conn.vaultName : '미연결'}
             </p>
           </Card>
+          <ActivityPanel />
           <ClipEnrich />
           <YoutubeEnrich />
         </div>

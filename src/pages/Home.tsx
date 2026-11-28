@@ -92,7 +92,7 @@ export function Home() {
               </button>
             )}
             <button className="btn" onClick={() => nav.go('dashboard')}>
-              대시보드
+              프로젝트 관리
             </button>
           </div>
         </div>
