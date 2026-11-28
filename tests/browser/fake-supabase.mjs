@@ -51,6 +51,29 @@ if (seedPath) {
   if (Array.isArray(seed.theses)) db.meta.state.theses = seed.theses; // 가상 원고(목차) — AI 집필 화면 확인용
 }
 
+
+/** 글자가 들어 있는 한 쪽짜리 PDF (테스트용, ASCII) */
+function makePdf(lines) {
+  const NL = String.fromCharCode(10);
+  const BS = String.fromCharCode(92);
+  const esc = (t) => String(t).split('').map((c) => (c === BS || c === '(' || c === ')' ? BS + c : c)).join('');
+  const stream = ['BT /F1 11 Tf 50 780 Td 14 TL', ...lines.map((l) => '(' + esc(l) + ') Tj T*'), 'ET'].join(NL);
+  const objs = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>',
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    '<< /Length ' + Buffer.byteLength(stream) + ' >>' + NL + 'stream' + NL + stream + NL + 'endstream',
+  ];
+  let out = '%PDF-1.4' + NL;
+  const offs = [];
+  objs.forEach((o, i) => { offs.push(Buffer.byteLength(out)); out += (i + 1) + ' 0 obj' + NL + o + NL + 'endobj' + NL; });
+  const xref = Buffer.byteLength(out);
+  out += 'xref' + NL + '0 ' + (objs.length + 1) + NL + '0000000000 65535 f ' + NL + offs.map((o) => String(o).padStart(10, '0') + ' 00000 n ' + NL).join('');
+  out += 'trailer' + NL + '<< /Size ' + (objs.length + 1) + ' /Root 1 0 R >>' + NL + 'startxref' + NL + xref + NL + '%%EOF' + NL;
+  return Buffer.from(out, 'latin1');
+}
+
 const send = (res, status, body, headers = {}) => {
   res.writeHead(status, { 'content-type': 'application/json', 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': 'GET,POST,PATCH,DELETE,OPTIONS', 'access-control-expose-headers': 'content-range', ...headers });
   res.end(body === undefined ? '' : JSON.stringify(body));
@@ -126,6 +149,29 @@ createServer(async (req, res) => {
     res.end([{ type: 'text', text: JSON.stringify(data) }, { type: 'done', model: b.model, usage: { inputTokens: Math.ceil(String(b.content).length / 2), outputTokens: 900 } }].map((x) => JSON.stringify(x)).join('\n') + '\n');
     return;
   }
+  // 가짜 공개 원문 서버(/api/oa-pdf): 실제 OpenAlex·외부 다운로드 없이 DOI별로 정해진 결과를 돌려준다
+  if (p === '/api/oa-pdf' && req.method === 'POST') {
+    const b = await readBody(req);
+    const doi = String(b?.doi ?? '').toLowerCase();
+    db.oaCalls = [...(db.oaCalls ?? []), doi];
+    if (db.aiDelay) await new Promise((r) => setTimeout(r, db.aiDelay));
+    const meta = (extra = {}) => Buffer.from(JSON.stringify({ provider: 'openalex', doi, pdfUrl: `https://repo.example.org/${doi}.pdf`, landingUrl: `https://journal.example.org/${doi}`, license: 'cc-by', oaStatus: 'gold', ...extra })).toString('base64');
+    const pdf = (lines) => { res.writeHead(200, { 'content-type': 'application/pdf', 'x-oa-meta': meta() }); res.end(makePdf(lines)); };
+    const title = String(b?.title ?? '');
+    const filler = Array.from({ length: 14 }, (_, i) => `Body paragraph ${i + 1} about AI media curation in language and culture education research methods.`);
+    if (doi === '10.1000/restricted') return send(res, 200, { provider: 'openalex', status: 'restricted', doi, landingUrl: 'https://journal.example.org/restricted', message: '접근이 제한된 원문입니다 (403). 소개 페이지에서 직접 받아 등록하세요.' });
+    if (doi === '10.1000/none') return send(res, 200, { provider: 'openalex', status: 'not_found', doi, message: 'OpenAlex에서 원문 미확인 (등록되지 않은 DOI)' });
+    if (doi === '10.1000/corrupt') { res.writeHead(200, { 'content-type': 'application/pdf', 'x-oa-meta': meta() }); return res.end('%PDF-1.4\nthis is not a real pdf'); }
+    if (doi === '10.1000/wrongdoi') return pdf(['A Different Paper Entirely', 'DOI: 10.9999/other', ...filler]);
+    if (doi === '10.1000/failsonce') {
+      db.failsOnce = (db.failsOnce ?? 0) + 1;
+      // 처음에는 글자가 거의 없는 PDF(본문 추출 실패), 두 번째부터 정상
+      if (db.failsOnce === 1) return pdf(['Fails Once Paper', 'DOI: 10.1000/failsonce']);
+      return pdf(['Fails Once Paper', 'DOI: 10.1000/failsonce', ...filler]);
+    }
+    return pdf([`Fake Open Paper ${doi.split('/')[1]}`, `DOI: ${doi}`, title, ...filler]);
+  }
+  if (p === '/__oa') return send(res, 200, db.oaCalls ?? []);
   if (p === '/__ai') return send(res, 200, db.aiCalls ?? []);
   if (p.startsWith('/api/')) return send(res, 200, { configured: false, message: '로컬 테스트: AI 서버 없음' });
   // ── 정적 파일 (SPA) ──

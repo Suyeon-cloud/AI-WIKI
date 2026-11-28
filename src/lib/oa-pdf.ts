@@ -9,6 +9,7 @@
  */
 import type { Material, PdfMatch, PdfSource } from '../types';
 import { cleanDoi, materialDoi, withPdfSource, type PdfPlan } from './pdf-source';
+import { bibAuthors } from './citation';
 
 export interface OaMeta {
   provider: 'openalex';
@@ -95,6 +96,20 @@ export function titleCoverage(title: string, pages: string[]): number {
   return tb.size ? hit / tb.size : 0;
 }
 
+/** 저자(성·이름 일부)·발행연도가 PDF 1~2쪽에 있는지. 자료에 정보가 없으면 확인하지 않음 */
+export function authorYearCheck(m: Material, pages: string[]): { ok: boolean; checked: string; missing: string } {
+  const text = norm(pages.slice(0, 2).join(' '));
+  const names = bibAuthors(m.bib)
+    .map((a) => a.split(/[,\s]+/).filter((x) => x.length >= 2))
+    .filter((parts) => parts.length);
+  const year = (m.bib?.year ?? '').match(/\d{4}/)?.[0];
+  const authorOk = !names.length || names.some((parts) => parts.some((p) => text.includes(norm(p))));
+  const yearOk = !year || text.includes(year);
+  const checked = [names.length && '저자', year && '발행연도'].filter(Boolean).join('·');
+  const missing = [!authorOk && '저자', !yearOk && '발행연도'].filter(Boolean).join('·');
+  return { ok: authorOk && yearOk, checked, missing };
+}
+
 export interface MatchResult {
   match: PdfMatch;
   reason: string;
@@ -110,7 +125,12 @@ export function verifyPdfIdentity(m: Material, doi: string, pages: string[]): Ma
   const want = cleanDoi(doi);
   if (dois.includes(want)) return { match: 'doi', reason: `PDF의 DOI(${want})가 자료와 같습니다.`, dois, coverage };
   if (dois.length) return { match: 'mismatch', reason: `PDF의 DOI(${dois.slice(0, 2).join(', ')})가 자료 DOI(${want})와 다릅니다. 다른 논문일 수 있어 자동 등록하지 않습니다.`, dois, coverage };
-  if (coverage >= TITLE_MATCH) return { match: 'title', reason: `PDF에 DOI 표시가 없어 제목으로 확인했습니다 (일치도 ${Math.round(coverage * 100)}%).`, dois, coverage };
+  if (coverage >= TITLE_MATCH) {
+    // 저자·발행연도가 자료에 있으면 PDF 앞부분에도 있는지 확인 (없으면 직접 확인으로 낮춤)
+    const extra = authorYearCheck(m, pages);
+    if (!extra.ok) return { match: 'review', reason: `제목은 맞지만(일치도 ${Math.round(coverage * 100)}%) ${extra.missing}을(를) PDF에서 찾지 못해 직접 확인이 필요합니다.`, dois, coverage };
+    return { match: 'title', reason: `PDF에 DOI 표시가 없어 제목${extra.checked ? `·${extra.checked}` : ''}로 확인했습니다 (일치도 ${Math.round(coverage * 100)}%).`, dois, coverage };
+  }
   if (coverage >= TITLE_REVIEW) return { match: 'review', reason: `PDF에 DOI가 없고 제목 일치도가 ${Math.round(coverage * 100)}%라 직접 확인이 필요합니다.`, dois, coverage };
   return { match: 'mismatch', reason: `PDF에 DOI가 없고 제목이 맞지 않습니다 (일치도 ${Math.round(coverage * 100)}%).`, dois, coverage };
 }

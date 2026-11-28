@@ -14,7 +14,7 @@ export const PDF_STATUS_LABEL: Record<PdfStatus, string> = {
   saved: '원문 저장됨',
   mismatch: '원문 불일치 — 확인 필요',
   restricted: '접근 제한 — 직접 등록',
-  not_found: '공개 원문 없음',
+  not_found: 'OpenAlex에서 원문 미확인',
   error: '오류 — 다시 시도 가능',
 };
 
@@ -77,6 +77,10 @@ export function normPdfSource(x: unknown): PdfSource | undefined {
     ...(iso(x.savedAt) ? { savedAt: iso(x.savedAt) } : {}),
     ...(str(x.message) ? { message: str(x.message) } : {}),
     ...(PDF_MATCHES.find((v) => v === x.match) ? { match: x.match as PdfSource['match'] } : {}),
+    ...(typeof x.extractOk === 'boolean' ? { extractOk: x.extractOk } : {}),
+    ...(str(x.extractMessage) ? { extractMessage: str(x.extractMessage) } : {}),
+    ...(typeof x.driveOk === 'boolean' ? { driveOk: x.driveOk } : {}),
+    ...(str(x.driveMessage) ? { driveMessage: str(x.driveMessage) } : {}),
   };
   return out;
 }
@@ -94,7 +98,7 @@ export interface PdfPlan {
   hasFulltext: string[];
   /** 이전에 원문을 저장한 자료 */
   done: string[];
-  /** 공개 원문 없음·접근 제한·불일치로 확인을 마친 자료 */
+  /** OpenAlex에서 원문 미확인·접근 제한·불일치로 확인을 마친 자료 */
   checked: string[];
   /** DOI가 없어 자동 탐색 불가 (직접 등록 안내) */
   noDoi: string[];

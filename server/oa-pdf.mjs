@@ -148,7 +148,7 @@ export function createOaPdfHandler(env, deps = {}) {
     let streaming = false;
     try {
       const found = await lookupWork(doi, { fetch: deps.fetch ?? fetch, wait: deps.wait });
-      if (found.kind !== 'work') return result({ status: found.kind === 'not_found' ? 'not_found' : 'error', doi, message: found.message, ...(found.retryAfter ? { retryAfter: found.retryAfter } : {}) });
+      if (found.kind !== 'work') return result({ status: found.kind === 'not_found' ? 'not_found' : 'error', doi, message: found.kind === 'not_found' ? 'OpenAlex에서 원문 미확인 (등록되지 않은 DOI)' : found.message, ...(found.retryAfter ? { retryAfter: found.retryAfter } : {}) });
       const w = found.work;
       const meta = {
         doi,
@@ -158,7 +158,7 @@ export function createOaPdfHandler(env, deps = {}) {
       };
       const cands = oaCandidates(w).slice(0, 2);
       if (!w?.open_access?.is_oa || !cands.length) {
-        return result({ status: 'not_found', ...meta, message: w?.open_access?.is_oa ? '공개 원문은 있지만 PDF 주소가 없습니다 (소개 페이지만 있음).' : '공개(OA) 원문이 확인되지 않습니다.' });
+        return result({ status: 'not_found', ...meta, message: w?.open_access?.is_oa ? 'OpenAlex에서 원문 미확인 (공개 표시는 있으나 PDF 주소 없음 — 소개 페이지 확인)' : 'OpenAlex에서 원문 미확인 (공개 원문 표시 없음)' });
       }
       let last = { kind: 'error', message: '내려받지 못했습니다.' };
       for (const c of cands) {

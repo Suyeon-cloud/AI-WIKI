@@ -21,6 +21,7 @@ import { FullTextPanel, fullTextWarnings } from '../components/FullTextPanel';
 import { SectionPicker } from '../components/SectionPicker';
 import { BaseViewField } from '../components/BaseViewField';
 import { TriagePanel } from '../components/TriagePanel';
+import { PdfAcquirePanel } from '../components/PdfAcquirePanel';
 import { addedSincePicks, picksPatch, restorePicks } from '../lib/analysis-picks';
 import { VIEW_STATE_LABEL, checkView, viewBlockReason, viewHash, viewState } from '../lib/base-view';
 import { EDITABLE_FIELDS, editedKeys, isEmptyValue, isListKey, latestEdited, originalOf, revertEdit, setEdit, withEdits, type EditKey } from '../lib/analysis-edits';
@@ -39,7 +40,7 @@ import { OutputList } from '../components/Outputs';
 import { useNav } from '../components/ProjectDialog';
 import { useConnections } from '../components/Sidebar';
 
-type Tab = 'all' | 'one' | 'triage' | 'history';
+type Tab = 'all' | 'one' | 'triage' | 'pdf' | 'history';
 
 interface NotesForm {
   myView: string;
@@ -650,6 +651,10 @@ export function Analysis() {
           <b>자료 분류 · 선별</b>
           <small>핵심·보조 자료 가려내기</small>
         </button>
+        <button role="tab" aria-selected={tab === 'pdf'} className={tab === 'pdf' ? 'active' : ''} onClick={() => setTab('pdf')}>
+          <b>PDF 원문 확보</b>
+          <small>공개 원문 찾기·등록</small>
+        </button>
         <button role="tab" aria-selected={tab === 'history'} className={tab === 'history' ? 'active' : ''} onClick={() => setTab('history')}>
           <b>분석 기록</b>
           <small>저장된 AI 결과물</small>
@@ -786,6 +791,8 @@ export function Analysis() {
           }}
         />
       )}
+
+      {tab === 'pdf' && <PdfAcquirePanel key={project.id} project={project} materials={materials} picked={picked} />}
 
       {tab === 'history' && <OutputList kinds={['전체 분석', '개별 분석']} title="분석 기록 (AI 결과물)" />}
       {pending && (

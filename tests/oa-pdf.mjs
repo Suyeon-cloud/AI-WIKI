@@ -76,11 +76,11 @@ console.log('PASS: private / loopback / link-local / metadata / mapped IPv6 addr
 // ── OpenAlex 결과 구분 ──
 {
   const notFound = await json(await post(handlerFor(okNet({}, { openalex: () => new Response('{}', { status: 404 }) })), { doi: '10.1234/abc' }));
-  assert.equal(notFound.status, 'not_found');
+  assert.ok(notFound.status === 'not_found' && /OpenAlex에서 원문 미확인/.test(notFound.message), 'OpenAlex 404 → OpenAlex에서 원문 미확인');
   const closed = await json(await post(handlerFor(okNet({}, { openalex: () => Response.json(work({ open_access: { is_oa: false, oa_status: 'closed' }, best_oa_location: null })) })), { doi: '10.1234/abc' }));
   assert.deepEqual([closed.status, closed.oaStatus], ['not_found', 'closed']);
   const landingOnly = await json(await post(handlerFor(okNet({}, { openalex: () => Response.json(work({ best_oa_location: { is_oa: true, pdf_url: null, landing_page_url: 'https://journal.example.org/a' } })) })), { doi: '10.1234/abc' }));
-  assert.ok(landingOnly.status === 'not_found' && landingOnly.landingUrl === 'https://journal.example.org/a' && /PDF 주소가 없/.test(landingOnly.message));
+  assert.ok(landingOnly.status === 'not_found' && landingOnly.landingUrl === 'https://journal.example.org/a' && /OpenAlex에서 원문 미확인/.test(landingOnly.message) && /PDF 주소 없음/.test(landingOnly.message));
   const httpOnly = await json(await post(handlerFor(okNet({}, { openalex: () => Response.json(work({ best_oa_location: { is_oa: true, pdf_url: 'http://repo.example.org/a.pdf' } })) })), { doi: '10.1234/abc' }));
   assert.equal(httpOnly.status, 'not_found', 'http 주소는 후보에서 제외');
   assert.equal(oaCandidates(work({ locations: [{ is_oa: false, pdf_url: 'https://x.example/closed.pdf' }, { is_oa: true, pdf_url: 'https://repo.example.org/a.pdf' }] })).length, 1, '비공개 위치·중복 주소 제외');

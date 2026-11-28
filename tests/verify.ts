@@ -23,6 +23,8 @@ import type { TriageAi } from '../src/types';
 import { addedSincePicks, picksPatch, restorePicks } from '../src/lib/analysis-picks';
 import { materialDoi, normPdfSource, planPdfFetch, withPdfSource } from '../src/lib/pdf-source';
 import { checkOaPdfs, manualLinks, pdfDois, requestOaPdf, verifyPdfIdentity, type OaResponse } from '../src/lib/oa-pdf';
+import { acquireSummary, driveUploader, filterAcquire, planAcquire, runAcquire, type AcquireDeps } from '../src/lib/pdf-acquire';
+import { PDF_STATUS_LABEL } from '../src/lib/pdf-source';
 import { applySaveRecord, changedProjects, eventLabel, formatSave, MAX_EVENTS, parseSave, recordSaves, type SaveChange } from '../src/lib/project-history';
 import { SaveLoop } from '../src/lib/save-loop';
 import { analyzeTemplate, TEMPLATE_LIMITS, TemplateError, toHwpxTemplate } from '../src/lib/hwpx-template';
@@ -1728,6 +1730,139 @@ async function fulltextTests() {
   ac2.abort();
   const stopped = await checkOaPdfs(ms2, plan2, { request: fakeReq, readPages: pagesOf, sha256: async () => '', signal: ac2.signal });
   ok(stopped.stopped && stopped.sources.size === 0, '중단하면 요청하지 않음');
+  }
+  {
+  section('17-19. PDF 원문 확보: 등록 · Drive · 부분 실패 복구 · 중복 방지 · 중단·재개 (가짜 응답)');
+  const B = (doi: string) => ({ type: 'journal' as const, author: '', year: '', publisher: '', doi });
+  const mk = (id: string, title: string, extra: Record<string, unknown> = {}) => normalizeMaterial({ id, title, sourceType: 'PDF', createdAt: '2026-11-01T00:00:00.000Z', projectId: 'PA', ...extra })!;
+  const ft = { hash: 'old', fileName: 'mine.pdf', pages: 3, chars: 900, sections: 2, savedAt: '2026-10-01T00:00:00.000Z', cloud: true };
+  let store = new Map<string, Material>();
+  const reset = (ms: Material[]) => (store = new Map(ms.map((m) => [m.id, m])));
+  const base = [
+    mk('A', 'Open Paper Alpha', { bib: B('10.1000/alpha') }),
+    mk('A2', 'Open Paper Alpha copy', { bib: B('10.1000/alpha') }),
+    mk('R', 'Restricted Paper', { bib: B('10.1000/restricted') }),
+    mk('N', 'No DOI Paper'),
+    mk('M', 'Manual Fulltext Paper', { bib: B('10.1000/manual'), fulltext: ft }),
+    mk('E', 'Extract Fails Paper', { bib: B('10.1000/extract') }),
+    mk('F', 'Drive Fails Paper', { bib: B('10.1000/drivefail') }),
+  ];
+  reset(base);
+  const asked: string[] = [];
+  let extractFail = new Set(['E']);
+  let driveFailOnce = new Set(['F']);
+  const local = new Map<string, Blob>();
+  const driveFiles: { id: string; parent: string; mid: string; sha: string; name: string }[] = [];
+  let folderCalls = 0;
+  const upload = driveUploader({
+    folder: async () => { folderCalls++; return 'folder-PA'; },
+    find: async (parent, mid, sha) => driveFiles.find((f) => f.parent === parent && (f.mid === mid || (!!sha && f.sha === sha)))?.id ?? null,
+    create: async (name, _pdf, parent, props) => {
+      if (driveFailOnce.has(props.aiwikiMaterialId)) { driveFailOnce.delete(props.aiwikiMaterialId); throw new Error('Drive 403'); }
+      const f = { id: `drive-file-0000${driveFiles.length + 1}`, parent, mid: props.aiwikiMaterialId, sha: props.aiwikiSha256, name };
+      driveFiles.push(f);
+      return f;
+    },
+    name: (m) => `${m.title} [${m.id}].pdf`,
+  });
+  const deps = (o: { drive?: boolean; signal?: AbortSignal; blocked?: () => boolean } = {}): AcquireDeps => ({
+    get: (id) => store.get(id),
+    update: (id, patch) => store.set(id, normalizeMaterial(JSON.parse(JSON.stringify({ ...store.get(id)!, ...patch })))!),
+    check: (p) =>
+      checkOaPdfs([...store.values()], p, {
+        request: async (doi) => {
+          asked.push(doi);
+          if (doi === '10.1000/restricted') return { kind: 'result', status: 'restricted', message: '접근 제한', meta: { doi, landingUrl: 'https://pub.example.org/r' } };
+          return { kind: 'pdf', blob: new Blob([`%PDF-1.4 ${doi}`]), meta: { provider: 'openalex', doi, pdfUrl: `https://repo.example.org/${doi}.pdf`, license: 'cc-by', oaStatus: 'gold' } };
+        },
+        readPages: async (b) => [`DOI: ${(await b.text()).split(' ')[1]}`],
+        sha256: async (b) => [...(await b.text()).split(' ')[1]].map((c) => c.charCodeAt(0).toString(16).padStart(2, '0')).join('').padEnd(64, '0').slice(0, 64),
+        signal: o.signal,
+      }),
+    extract: async (m) => {
+      if (extractFail.has(m.id)) throw new Error('PDF 손상');
+      return { hash: `h-${m.id}`, fileName: `${m.id}.pdf`, pages: 9, chars: 5000, sections: 4, savedAt: '2026-11-25T00:00:00.000Z', cloud: true };
+    },
+    saveLocal: async (id, pdf) => { local.set(id, pdf); },
+    loadLocal: async (id) => local.get(id),
+    drive: o.drive === false ? undefined : upload,
+    signal: o.signal,
+    blocked: o.blocked,
+  });
+  const p1 = planAcquire([...store.values()], { driveOn: true });
+  eq([p1.todo.map((t) => t.id), p1.duplicate, p1.noDoi, p1.hasFulltext], [['A', 'R', 'E', 'F'], [{ id: 'A2', of: 'A' }], ['N'], ['M']], '실행 계획: 같은 DOI 묶음, DOI 없음, 기존 원문 보유 제외');
+  const run1 = await runAcquire(p1, deps());
+  const S = (id: string) => store.get(id)!;
+  ok(run1.completed && asked.filter((d) => d === '10.1000/alpha').length === 1, '같은 DOI는 한 번만 요청');
+  ok(S('A').fulltext?.hash === 'h-A' && S('A').pdfSource!.status === 'saved' && S('A').pdfSource!.extractOk && S('A').pdfSource!.driveOk && !!S('A').pdfSource!.driveFileId, '검증된 PDF → 원문 등록 + Drive 업로드 (단계별 성공 기록)');
+  ok(S('A2').fulltext?.hash === 'h-A2' && S('A2').pdfSource!.driveFileId === S('A').pdfSource!.driveFileId && driveFiles.length === 1 + 0 + (driveFiles.some((f) => f.mid === 'E') ? 1 : 0), '같은 DOI 사본: 자료별 원문 등록, Drive는 같은 해시 파일 재사용 (중복 업로드 없음)');
+  ok(S('R').pdfSource!.status === 'restricted' && !S('R').fulltext, '접근 제한은 등록하지 않음');
+  ok(S('M').fulltext?.hash === 'old' && !S('M').pdfSource, '기존 원문 보존 (손대지 않음)');
+  ok(S('E').pdfSource!.status === 'found' && S('E').pdfSource!.extractOk === false && /PDF 손상/.test(S('E').pdfSource!.extractMessage!) && !S('E').fulltext, '본문 추출 실패는 따로 기록');
+  ok(S('E').pdfSource!.driveOk === true, '추출이 실패해도 Drive 업로드는 따로 진행');
+  ok(S('F').fulltext?.hash === 'h-F' && S('F').pdfSource!.extractOk && S('F').pdfSource!.driveOk === false && /Drive 403/.test(S('F').pdfSource!.driveMessage!), 'Drive 실패는 원문 등록 성공과 따로 기록');
+  ok(folderCalls === 1, 'Drive 폴더는 한 번만 준비');
+  ok(new Set(driveFiles.map((f) => f.id)).size === driveFiles.length && driveFiles.every((f) => /^[0-9a-f]{64}$/.test(f.sha)), 'Drive 파일마다 고유 ID·해시');
+  {
+    const files: { id: string; mid: string; sha: string }[] = [];
+    const up = driveUploader({ folder: async () => 'fd', find: async (_p, mid, sha) => files.find((f) => f.mid === mid || (!!sha && f.sha === sha))?.id ?? null, create: async (_n, _b, _p, pr) => { const f = { id: `drive-file-empty-${files.length}`, mid: pr.aiwikiMaterialId, sha: pr.aiwikiSha256 }; files.push(f); return f; }, name: (m) => m.id });
+    const a1 = await up(mk('Z1', 'z1'), new Blob(['%PDF-a']), '');
+    const a2 = await up(mk('Z2', 'z2'), new Blob(['%PDF-b']), 'not-a-hash');
+    ok(a1 !== a2 && files.length === 2 && files.every((f) => f.sha === ''), '해시가 없거나 잘못되면 해시로 찾지 않음 (다른 자료 파일을 잘못 재사용하지 않음)');
+  }
+  // 실패한 단계만 다시
+  extractFail = new Set();
+  const filesBefore = driveFiles.length;
+  asked.length = 0;
+  const p2 = planAcquire([...store.values()], { driveOn: true });
+  eq([p2.todo.map((t) => t.id), p2.driveRetry], [['E'], ['F']], '재시도 계획: 추출 실패 자료만 다시 받고, Drive 실패는 업로드만');
+  const run2 = await runAcquire(p2, deps());
+  ok(run2.completed && asked.join() === '10.1000/extract', '성공한 자료는 다시 요청하지 않음');
+  ok(S('E').fulltext?.hash === 'h-E' && S('E').pdfSource!.status === 'saved' && S('E').pdfSource!.extractOk, '추출 재시도 성공');
+  ok(S('E').pdfSource!.driveFileId === driveFiles.find((f) => f.mid === 'E')!.id, 'Drive에 이미 올린 파일은 다시 올리지 않음');
+  ok(S('F').pdfSource!.driveOk && S('F').fulltext?.hash === 'h-F' && driveFiles.length === filesBefore + 1, 'Drive 업로드만 재시도 (이 기기의 PDF 사용, 원문 다시 받지 않음)');
+  ok(planAcquire([...store.values()], { driveOn: true }).todo.length === 0 && planAcquire([...store.values()], { driveOn: true }).driveRetry.length === 0, '모두 끝나면 다시 할 일 없음');
+  // 저장·복원
+  const back = [...store.values()].map((m) => normalizeMaterial(JSON.parse(JSON.stringify(m)))!);
+  ok(back.every((m) => JSON.stringify(m.pdfSource) === JSON.stringify(store.get(m.id)!.pdfSource)), '확보 기록 저장·복원 (단계별 결과 포함)');
+  const sm = acquireSummary(back);
+  ok(sm.total === 7 && sm.secured === 5 && sm.manual === 2 && sm.errors === 0 && Math.abs(sm.rate - 5 / 7) < 1e-9, `현황: 전체 7 · 확보 5 · 직접 등록 2 (접근 제한·DOI 없음) · 확보율 ${Math.round(sm.rate * 100)}%`);
+  eq(filterAcquire(back, '직접 등록 필요').map((m) => m.id), ['R', 'N'], '상태 필터');
+
+  // Drive 미연결 → 원문만, 연결 후 업로드만
+  reset([mk('X', 'Offline Paper', { bib: B('10.1000/offline') })]);
+  await runAcquire(planAcquire([...store.values()], { driveOn: false }), deps({ drive: false }));
+  ok(S('X').fulltext && S('X').pdfSource!.status === 'saved' && S('X').pdfSource!.driveOk === undefined && /미연결/.test(S('X').pdfSource!.driveMessage!), 'Drive 미연결: 원문만 등록하고 안내');
+  ok(filterAcquire([...store.values()], 'Drive 미업로드').length === 1 && planAcquire([...store.values()], { driveOn: false }).driveRetry.length === 0, '미연결 중에는 업로드 재시도 대상 아님');
+  const asked0 = asked.length;
+  await runAcquire(planAcquire([...store.values()], { driveOn: true }), deps());
+  ok(!!S('X').pdfSource!.driveFileId && asked.length === asked0, '연결 후 Drive 업로드만 (다시 받지 않음)');
+
+  // 중단·재개, 저장 실패
+  reset([mk('S1', 'Stop One', { bib: B('10.1000/s1') }), mk('S2', 'Stop Two', { bib: B('10.1000/s2') }), mk('S3', 'Stop Three', { bib: B('10.1000/s3') })]);
+  const ac = new AbortController();
+  const d1 = deps();
+  const r3 = await runAcquire(planAcquire([...store.values()], { driveOn: true }), { ...d1, update: (id, patch) => { d1.update(id, patch); if (patch.fulltext) ac.abort(); }, signal: ac.signal });
+  ok(!r3.completed && r3.reason === 'stopped' && !!S('S1').fulltext && !S('S2').fulltext, '중단: 처리 중인 한 건까지만 하고 멈춤');
+  eq(planAcquire([...store.values()], { driveOn: true }).todo.map((t) => t.id), ['S2', 'S3'], '재개: 남은 자료만');
+  let blocked = false;
+  const d2 = deps({ blocked: () => blocked });
+  const r4 = await runAcquire(planAcquire([...store.values()], { driveOn: true }), { ...d2, update: (id, patch) => { d2.update(id, patch); blocked = true; } });
+  ok(!r4.completed && r4.reason === 'save_failed' && !!S('S2').fulltext && !S('S3').fulltext, '서버 저장 실패: 다음 자료로 넘어가지 않음');
+  // 실행 중 연구자가 직접 원문을 등록한 경우
+  reset([mk('U', 'User Registered Meanwhile', { bib: B('10.1000/user') })]);
+  const d3 = deps();
+  await runAcquire(planAcquire([...store.values()], { driveOn: false }), { ...d3, drive: undefined, check: async (p) => { const r = await d3.check(p); store.set('U', { ...store.get('U')!, fulltext: ft }); return r; } });
+  ok(S('U').fulltext?.hash === 'old' && /이미 등록된 원문/.test(S('U').pdfSource!.extractMessage!), '실행 중 직접 등록한 원문은 덮어쓰지 않음');
+  // 프로젝트 분리
+  const other = mk('O', 'Other Project Paper', { bib: B('10.1000/alpha'), projectId: 'PB' });
+  ok(!planAcquire(base.filter((m) => m.projectId === 'PA'), { driveOn: true }).todo.some((t) => t.id === 'O') && planAcquire([other], { driveOn: true }).todo[0].id === 'O', '프로젝트별 대상 (다른 프로젝트 자료는 섞이지 않음)');
+  // 저자·연도 확인 (DOI 없는 PDF)
+  const ay = mk('AY', 'Author Year Check Paper Title', { bib: { type: 'journal', author: 'Kim, Minji', authors: ['Kim, Minji'], year: '2024', publisher: '', doi: '10.1000/ay' } });
+  eq(verifyPdfIdentity(ay, '10.1000/ay', ['Author Year Check Paper Title\nMinji Kim\nJournal 2024']).match, 'title', 'DOI 없는 PDF: 제목·저자·연도 모두 맞으면 일치');
+  const noAuthor = verifyPdfIdentity(ay, '10.1000/ay', ['Author Year Check Paper Title\nJ. Park\nJournal 2019']);
+  ok(noAuthor.match === 'review' && /저자·발행연도/.test(noAuthor.reason), '제목만 맞고 저자·연도가 다르면 확인 필요');
+  eq(PDF_STATUS_LABEL.not_found, 'OpenAlex에서 원문 미확인', 'OpenAlex 404·미확인 표시');
   }
   }
   const noLim = { ...aiA, limitations: undefined, citationCandidate: '' };

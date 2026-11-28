@@ -139,6 +139,11 @@ export interface PdfSource {
   savedAt?: string; // 원문 저장 시각
   message?: string; // 실패·제한 사유
   match?: PdfMatch; // 원문 일치 확인 결과
+  // 확보 단계별 결과 (따로 기록해 실패한 단계만 다시 시도)
+  extractOk?: boolean; // 본문 추출·원문 저장 성공 여부
+  extractMessage?: string;
+  driveOk?: boolean; // Drive 업로드 성공 여부 (미연결이면 없음)
+  driveMessage?: string;
 }
 
 export const TRIAGE_TIERS = ['핵심', '보조', '관련성 낮음', '판단 보류'] as const;

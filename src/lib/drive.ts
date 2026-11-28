@@ -395,6 +395,30 @@ export async function uploadBinary(name: string, data: Blob, mime: string, paren
   return (await res.json()) as DriveFile;
 }
 
+const SAFE_KEY = /^[A-Za-z0-9_-]{1,80}$/;
+/** 이 앱이 올린 원문 PDF를 자료 ID 또는 파일 해시로 찾는다 (같은 폴더 안, 휴지통 제외) — 중복 업로드 방지 */
+export async function findAppPdf(parent: string, materialId: string, sha256: string): Promise<string | null> {
+  if (!SAFE_KEY.test(parent) || !SAFE_KEY.test(materialId)) return null;
+  // 해시는 올바른 SHA-256일 때만 조건에 넣는다
+  const bySha = /^[0-9a-f]{64}$/.test(sha256) ? ` or appProperties has { key='aiwikiSha256' and value='${sha256}' }` : '';
+  const q = `'${parent}' in parents and trashed = false and (appProperties has { key='aiwikiMaterialId' and value='${materialId}' }${bySha})`;
+  const res = await call(`${API}/files?${new URLSearchParams({ q, fields: 'files(id)', spaces: 'drive', pageSize: '1' })}`);
+  return ((await res.json()) as { files?: { id: string }[] }).files?.[0]?.id ?? null;
+}
+
+/** 새 파일로만 올린다 (기존 파일 ID를 받지 않으므로 덮어쓰지 않음). 자료 ID·해시를 앱 속성으로 남긴다 */
+export async function uploadNewPdf(name: string, data: Blob, parent: string, props: { aiwikiMaterialId: string; aiwikiSha256: string }): Promise<DriveFile> {
+  const boundary = `aiwiki${Math.random().toString(36).slice(2)}`;
+  const meta = { name, mimeType: 'application/pdf', parents: [parent], appProperties: props };
+  const body = new Blob([
+    `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(meta)}\r\n--${boundary}\r\nContent-Type: application/pdf\r\n\r\n`,
+    data,
+    `\r\n--${boundary}--`,
+  ]);
+  const res = await call(`${UPLOAD}/files?uploadType=multipart&fields=id,name,mimeType,modifiedTime,size`, { method: 'POST', headers: { 'Content-Type': `multipart/related; boundary=${boundary}` }, body });
+  return (await res.json()) as DriveFile;
+}
+
 /** 텍스트 파일 저장 — 같은 파일 ID가 있으면 갱신, 지워졌으면 새로 만든다 */
 export async function saveText(name: string, content: string, mime: string, parent: string, existingId?: string): Promise<DriveFile> {
   if (existingId) {
