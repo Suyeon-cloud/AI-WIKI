@@ -4,6 +4,7 @@ import { useStore, useProject } from '../store';
 import SKILL_MD from '../../.claude/skills/hufs-thesis-writing/SKILL.md?raw';
 import JOURNAL_SKILL_MD from '../../.claude/skills/journal-article-writing/SKILL.md?raw';
 import { AiError, aiModelLabel, aiWritingModel, generate } from '../lib/ai';
+import { viewBlockReason } from '../lib/base-view';
 import { authUser } from '../lib/auth';
 import { loadCost, usageCost, usd } from '../lib/ai-cost';
 import { estimateTokens, queryTerms, type FullTextDoc } from '../lib/fulltext';
@@ -120,10 +121,18 @@ export function Writing() {
       toast('Claude API 키가 필요합니다. 연구 설정에서 입력하세요.', 'error');
       return false;
     }
+    const blocked = viewBlockReason(project?.defaultView, 'AI 집필');
+    if (blocked) {
+      toast(`${blocked} (프로젝트 정보 수정 또는 AI 분석 화면에서 작성)`, 'error');
+      return false;
+    }
     return true;
   }
 
   async function call<T>(label: string, o: { content: string; schema: object; maxTokens?: number }) {
+    // API 호출 직전에 다시 확인
+    const blocked = viewBlockReason(project?.defaultView, 'AI 집필');
+    if (blocked) throw new AiError(blocked);
     ctrl.current = new AbortController();
     setBusy(label);
     setChars(0);

@@ -4,6 +4,7 @@ import { useStore } from '../store';
 import { newProject } from '../lib/projects';
 import { createProjectFolders, driveReady, obsidianReady } from '../lib/sync';
 import { Modal } from './ui';
+import { BaseViewField } from './BaseViewField';
 
 /** 어느 화면에서든 페이지 이동 · 새 프로젝트 창을 열 수 있게 */
 export const NavContext = createContext<{ go: (p: PageKey) => void; newProject: () => void; editProject: (p: Project) => void; openSettings: () => void }>({
@@ -110,10 +111,9 @@ export function ProjectDialog({ edit, onClose }: { edit?: Project; onClose: () =
           연구 개요
           <textarea rows={3} value={f.overview} onChange={(e) => set('overview', e.target.value)} placeholder="연구 목적과 범위를 2~3문장으로" />
         </label>
-        <label className="span-2">
-          나의 기본 관점
-          <textarea rows={2} value={f.defaultView} onChange={(e) => set('defaultView', e.target.value)} placeholder="자료를 볼 때 주목하는 관점 (AI 분석·집필이 참고)" />
-        </label>
+        <div className="span-2">
+          <BaseViewField value={f.defaultView} onChange={(v) => set('defaultView', v)} note="AI 분석 화면의 '나의 기본 관점'과 같은 값입니다." />
+        </div>
       </div>
       <h4 className="sub-title">학위논문 정보 <span className="muted small">— AI 집필 표지·심사청구서에 들어갑니다 (나중에 입력 가능)</span></h4>
       <div className="form-grid">

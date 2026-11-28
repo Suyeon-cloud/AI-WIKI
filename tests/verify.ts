@@ -16,7 +16,8 @@ import { CORRUPT_PREFIX, LEGACY_KEY_V1, STORAGE_KEY, loadState, saveState, type 
 import { DEFAULT_WRITING, SAMPLE_MATERIALS } from '../src/data/sample';
 import { nextRecoveryAcks, recoveryAckKey, recoveryKey, visibleRecovery, type RecoveryCopy } from '../src/lib/idb-store';
 import { checkCitations, extractCitations, matchCitation } from '../src/lib/cite-check';
-import { normalizeEvent, normalizeThesis } from '../src/lib/projects';
+import { normalizeEvent, normalizeProject, normalizeThesis } from '../src/lib/projects';
+import { checkView, viewBlockReason } from '../src/lib/base-view';
 import { applySaveRecord, changedProjects, eventLabel, formatSave, MAX_EVENTS, parseSave, recordSaves, type SaveChange } from '../src/lib/project-history';
 import { SaveLoop } from '../src/lib/save-loop';
 import { analyzeTemplate, TEMPLATE_LIMITS, TemplateError, toHwpxTemplate } from '../src/lib/hwpx-template';
@@ -1450,6 +1451,24 @@ async function fulltextTests() {
   ok(fullMd.includes('연구자가 직접 수정한 항목: 요약, 핵심 주제') && fullMd.includes('(나머지는 AI 분석 원본)'), '수정한 항목 이름 표시');
   ok(fullMat.analysis!.summary === aiA.summary && fullMat.analysis!.usageIdea === '원본 활용 제안', '내보내도 AI 원본은 앱에 그대로');
   ok(!pmd.includes('세부 분석') && !materialToText(plain).includes('세부 분석'), '수정 없는 자료의 Markdown·TXT는 이전 형식 그대로');
+
+  section('17-11. 나의 기본 관점 최소 4,000자 (경계값·공백·실행 제한·기존 데이터 보존)');
+  const kChars = (n: number) => '가'.repeat(n);
+  eq([checkView(kChars(3999)).ok, checkView(kChars(4000)).ok, checkView(kChars(9000)).ok], [false, true, true], '3,999자 미달 · 4,000자 충족 · 상한 없음');
+  eq([checkView(kChars(3999)).missing, checkView(kChars(4000)).missing], [1, 0], '부족 글자 수 표시 (1자 / 0자)');
+  eq(checkView(' '.repeat(10000) + '\n'.repeat(500)).chars, 0, '공백·줄바꿈만으로는 0자');
+  ok(!checkView(kChars(2000) + ' '.repeat(3000) + kChars(1998)).ok && checkView(kChars(2000) + ' '.repeat(3000) + kChars(1998)).chars === 3999, '공백을 늘려도 연속 공백은 1자 → 3,999자로 미달');
+  ok(!checkView('   ' + kChars(3999) + '   \n\n').ok, '앞뒤 공백은 세지 않음');
+  ok(checkView(kChars(2000) + '\n\n\n' + kChars(1999)).ok, '문단 사이 줄바꿈은 1자로 인정 (2,000 + 1 + 1,999 = 4,000)');
+  ok(checkView(undefined).chars === 0 && checkView(kChars(2000)).progress === 0.5 && checkView(kChars(8000)).progress === 1, '없는 관점 0자 · 진행률 50% · 초과해도 100%');
+  ok(viewBlockReason(kChars(3999), 'AI 분석')!.includes('4,000자') && viewBlockReason(kChars(3999), 'AI 분석')!.includes('1자 부족'), '실행 차단 안내 (AI 분석)');
+  ok(viewBlockReason(' '.repeat(5000), 'AI 집필')!.startsWith('AI 집필') && viewBlockReason(kChars(4000), 'AI 집필') === null, '실행 차단 (AI 집필) · 4,000자부터 허용');
+  const shortView = normalizeProject({ id: 'pv', name: '관점 짧은 기존 프로젝트', topic: 't', keywords: ['k'], defaultView: '짧은 관점', createdAt: '2026-01-01T00:00:00.000Z' })!;
+  ok(shortView.defaultView === '짧은 관점', '기존 프로젝트의 짧은 관점은 그대로 읽힘 (저장·열람 제한 없음)');
+  ok(normalizeProject({ ...shortView, defaultView: kChars(12000) })!.defaultView.length === 12000, '긴 관점(12,000자)도 잘리지 않고 저장');
+  const vb = (view: string) => ({ topic: '주제', keywords: ['k'], view });
+  ok(paperCacheKey(plain, 'abstract', 'claude-haiku-5-5', vb(kChars(4000))) === paperCacheKey(plain, 'abstract', 'claude-haiku-5-5', vb(kChars(4000))), '같은 관점이면 분석 캐시 재사용 (키 동일)');
+  ok(paperCacheKey(plain, 'abstract', 'claude-haiku-5-5', vb(kChars(4000))) !== paperCacheKey(plain, 'abstract', 'claude-haiku-5-5', vb(kChars(4001))), '관점이 바뀌면 다른 분석으로 구분 (자동 재분석은 하지 않음)');
   const noLim = { ...aiA, limitations: undefined, citationCandidate: '' };
   ok(isEmptyValue(originalOf(noLim, 'limitations')) && isEmptyValue(originalOf(noLim, 'citationCandidate')), 'AI 결과가 빈 항목 감지');
   const filled = setEdit(setEdit(noLim, 'limitations', '표본이 작다'), 'citationCandidate', '조아라(2026)');

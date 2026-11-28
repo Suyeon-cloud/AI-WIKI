@@ -19,6 +19,8 @@ import {
 import { CostConfirm, ModelSelect, useCostSettings } from '../components/CostConfirm';
 import { FullTextPanel, fullTextWarnings } from '../components/FullTextPanel';
 import { SectionPicker } from '../components/SectionPicker';
+import { BaseViewField } from '../components/BaseViewField';
+import { checkView, viewBlockReason } from '../lib/base-view';
 import { EDITABLE_FIELDS, editedKeys, isEmptyValue, isListKey, latestEdited, originalOf, revertEdit, setEdit, withEdits, type EditKey } from '../lib/analysis-edits';
 import { uid } from '../lib/utils';
 import { bibAuthors } from '../lib/citation';
@@ -379,6 +381,10 @@ export function Analysis() {
     setPicked(new Set(materials.map((m) => m.id)));
     setResult(null);
   }, [project?.id]);
+  // 프로젝트 정보 수정 등 다른 곳에서 기본 관점을 저장하면 여기에도 같은 값을 보여 준다
+  useEffect(() => {
+    if (project) setBrief((b) => ({ ...b, view: project.defaultView }));
+  }, [project?.defaultView]);
 
   const selected = materials.find((m) => m.id === state.selectedId) ?? null;
   const targets = useMemo(() => materials.filter((m) => picked.has(m.id)), [materials, picked]);
@@ -399,6 +405,11 @@ export function Analysis() {
     }
     if (!brief.topic.trim() || !keywords.length) {
       toast('분석 주제와 키워드를 1개 이상 입력하세요. AI는 이 기준으로 자료를 판단합니다.', 'error');
+      return false;
+    }
+    const blocked = viewBlockReason(brief.view, 'AI 분석');
+    if (blocked) {
+      toast(blocked, 'error');
       return false;
     }
     return true;
@@ -442,6 +453,9 @@ export function Analysis() {
   }
 
   async function execAll(b: AnalysisBrief, content: string, scope: string) {
+    // API 호출 직전에 다시 확인 (확인창이 열린 뒤 관점을 지운 경우 등)
+    const blocked = viewBlockReason(b.view, 'AI 분석');
+    if (blocked) return toast(blocked, 'error');
     const signal = run.start('all');
     try {
       const { data, model: used, usage } = await generate<CollectionResult>({
@@ -511,13 +525,15 @@ export function Analysis() {
         warnings: basis === 'fulltext' ? [...fullTextWarnings(m), ...(autoReq.selection?.warnings ?? [])] : [],
         blocked: doc ? (!ids.length ? '보낼 원문 조각을 하나 이상 선택하세요.' : chars > budget ? `선택한 원문이 ${chars.toLocaleString()}자로 한도 ${budget.toLocaleString()}자를 넘습니다. 일부 조각을 해제하세요.` : undefined) : undefined,
         picker: doc ? <SectionPicker doc={doc} ids={ids} autoIds={autoIds} budget={budget} sent={sectionsBlock(req.selection?.sections ?? [])} onChange={(next) => show(next)} /> : undefined,
-        run: () => execOne(m, req, doc, runKey),
+        run: () => execOne(m, req, doc, runKey, b.view),
       });
     };
     show();
   }
 
-  async function execOne(m: Material, req: PaperRequest, doc: FullTextDoc | undefined, key: string | null) {
+  async function execOne(m: Material, req: PaperRequest, doc: FullTextDoc | undefined, key: string | null, view: string) {
+    const blocked = viewBlockReason(view, 'AI 분석');
+    if (blocked) return toast(blocked, 'error');
     const signal = run.start('one');
     try {
       const { data, model: used, usage } = await generate<Parameters<typeof finishPaper>[0]['data']>({
@@ -576,10 +592,14 @@ export function Analysis() {
             키워드 (쉼표 구분) <b className="req">*</b>
             <input value={kwText} onChange={(e) => setKwText(e.target.value)} placeholder="예: 모션그래픽, 문화교육, 중국 드라마, 생성형 AI" />
           </label>
-          <label className="span-2">
-            나의 관점 (선택)
-            <input value={brief.view} onChange={(e) => setBrief({ ...brief, view: e.target.value })} placeholder="자료를 판단할 때 AI가 고려할 나의 입장" />
-          </label>
+          <div className="span-2">
+            <BaseViewField
+              value={brief.view}
+              onChange={(v) => setBrief({ ...brief, view: v })}
+              note="아래 ‘프로젝트 기본값으로 저장’을 누르면 프로젝트 정보의 기본 관점과 AI 집필에도 같은 내용이 반영됩니다."
+            />
+            {brief.view !== project.defaultView && <p className="warn-note small">기본 관점이 아직 프로젝트에 저장되지 않았습니다. AI 분석은 지금 입력한 내용을, AI 집필은 저장된 내용을 사용합니다.</p>}
+          </div>
           <label className="span-2">
             이번에 특히 알고 싶은 것 (선택)
             <input value={brief.question ?? ''} onChange={(e) => setBrief({ ...brief, question: e.target.value })} placeholder="예: 선행연구에서 다루지 않은 부분은? 내 연구 방법의 근거가 되는 자료는?" />
@@ -595,6 +615,7 @@ export function Analysis() {
           >
             프로젝트 기본값으로 저장
           </button>
+          {!checkView(brief.view).ok && <span className="warn-tag">기본 관점 {checkView(brief.view).missing.toLocaleString()}자 부족 — 신규 분석·재분석 불가</span>}
           {!conn.ai && <span className="warn-tag">Claude API 키 필요 — <button className="link small" onClick={nav.openSettings}>설정</button></span>}
         </div>
       </Card>
