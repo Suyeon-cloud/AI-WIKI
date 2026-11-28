@@ -3,7 +3,7 @@ import { useStore, useProject } from '../store';
 import { AiError, EFFORTS, aiModelLabel, aiState, aiWritingModel, generate, refreshAi, setSessionApiKey, setEffort, type Effort } from '../lib/ai';
 import { AI_MODELS, DEFAULT_PRICES, normCost, usd } from '../lib/ai-cost';
 import { useCostSettings } from '../components/CostConfirm';
-import { Card, PageHeader } from '../components/ui';
+import { Card, Modal, PageHeader } from '../components/ui';
 import { ImportFlow, downloadBackup } from '../components/ImportExport';
 import { DriveSync } from '../components/DriveSync';
 import { ObsidianSync } from '../components/ObsidianSync';
@@ -92,6 +92,26 @@ function AiCostSettings() {
   </Card>;
 }
 
+/** 오른쪽 위 ⚙ 설정 팝업: Claude API · AI 비용 · Google Drive · Obsidian 연결 (기존 설정 카드를 그대로 쓴다) */
+export function SettingsModal({ onClose }: { onClose: () => void }) {
+  const c = useConnections();
+  return (
+    <Modal title="연결 설정" onClose={onClose} wide>
+      <p className="settings-modal-status">
+        <span className={c.ai ? 'ok-tag' : 'warn-tag'}>Claude API {c.ai ? '연결됨' : '설정 필요'}</span>
+        <span className={c.drive ? 'ok-tag' : 'warn-tag'}>Google Drive {c.drive ? '연결됨' : '미연결'}</span>
+        <span className={c.obsidian ? 'ok-tag' : 'warn-tag'}>Obsidian {c.obsidian ? c.vaultName : '미연결'}</span>
+      </p>
+      <div className="settings-modal">
+        <AiSettings />
+        <AiCostSettings />
+        <DriveSync />
+        <ObsidianSync />
+      </div>
+    </Modal>
+  );
+}
+
 export function Settings() {
   const { state, dispatch, toast, storageError } = useStore();
   const { project } = useProject();
@@ -102,7 +122,7 @@ export function Settings() {
 
   return (
     <>
-      <PageHeader title="연구 설정" desc="AI·Obsidian·Google Drive 연결과 데이터 백업을 관리합니다." />
+      <PageHeader title="연구 설정" desc="프로젝트 정보와 데이터 백업·복원을 관리합니다. Claude API·Google Drive·Obsidian 연결은 오른쪽 위 ⚙ 설정에서 합니다." />
 
       <div className="settings-layout">
         <div>
@@ -135,12 +155,13 @@ export function Settings() {
               <button className="btn btn-primary" onClick={nav.newProject}>＋ 새 프로젝트</button>
             )}
           </Card>
-          <AiSettings />
-          <AiCostSettings />
-          <ObsidianSync />
+          <Card title="연결 설정" extra={<button className="btn btn-sm" onClick={nav.openSettings}>⚙ 설정 열기</button>}>
+            <p className="muted small">
+              Claude API {conn.ai ? '연결됨' : '설정 필요'} · Google Drive {conn.drive ? '연결됨' : '미연결'} · Obsidian {conn.obsidian ? conn.vaultName : '미연결'}
+            </p>
+          </Card>
           <ClipEnrich />
           <YoutubeEnrich />
-          <div id="drive-settings"><DriveSync /></div>
         </div>
 
         <div>

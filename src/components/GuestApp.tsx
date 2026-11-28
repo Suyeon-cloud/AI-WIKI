@@ -116,8 +116,8 @@ function GuestHome({ go }: { go: (p: PageKey) => void }) {
           <h1>자료 수집부터 논문 원고까지, 한 흐름으로</h1>
           <p>석사논문과 연구자료를 논문 주제 단위로 모으고 분석하며, Claude AI와 함께 학위논문·학술지논문 원고를 작성해 HWPX(한글) 파일로 출력합니다.</p>
           <div className="actions">
-            <GoogleLoginButton className="login-google-inline" />
             <button className="btn" onClick={() => go('collect')}>기능 둘러보기</button>
+            <span className="hero-note">로그인은 오른쪽 위 ‘로그인’ 버튼에서 합니다.</span>
           </div>
         </div>
       </section>
@@ -148,7 +148,7 @@ function GuestGuide({ page }: { page: Exclude<PageKey, 'home'> }) {
       </Card>
       <Card title="로그인 후 이용할 수 있습니다" className="guest-login-card">
         <p className="muted">{LOGIN_NOTE}</p>
-        <GoogleLoginButton className="login-google-inline" />
+        <p className="muted small">오른쪽 위 ‘로그인’ 버튼으로 Google 계정에 로그인하세요.</p>
       </Card>
     </>
   );

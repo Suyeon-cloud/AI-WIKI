@@ -16,7 +16,7 @@ import { Library } from './pages/Library';
 import { Analysis } from './pages/Analysis';
 import { Writing } from './pages/Writing';
 import { References } from './pages/References';
-import { Settings } from './pages/Settings';
+import { Settings, SettingsModal } from './pages/Settings';
 
 export default function App() {
   const auth = useSyncExternalStore(subscribeAuth, authState);
@@ -31,6 +31,7 @@ function Workspace() {
   useEffect(() => { void refreshAi(); }, []);
   const [page, setPage] = useState<PageKey>(fromHash);
   const [dialog, setDialog] = useState<{ edit?: Project } | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
 
   useEffect(() => {
     const onHash = () => setPage(fromHash());
@@ -45,7 +46,7 @@ function Workspace() {
   }, []);
 
   const nav = useMemo(
-    () => ({ go, newProject: () => setDialog({}), editProject: (p: Project) => setDialog({ edit: p }) }),
+    () => ({ go, newProject: () => setDialog({}), editProject: (p: Project) => setDialog({ edit: p }), openSettings: () => setSettingsOpen(true) }),
     [go],
   );
 
@@ -55,7 +56,7 @@ function Workspace() {
       <div className="app">
         <Sidebar page={page} onNavigate={go} />
         <main className="main">
-          <TopBar onNavigate={go} />
+          <TopBar />
           <div className="main-inner">
             {page === 'home' && <Home />}
             {page === 'dashboard' && <Dashboard />}
@@ -69,6 +70,7 @@ function Workspace() {
           <Footer />
         </main>
         {dialog && <ProjectDialog edit={dialog.edit} onClose={() => setDialog(null)} />}
+        {settingsOpen && <SettingsModal onClose={() => setSettingsOpen(false)} />}
         <Toasts />
       </div>
     </NavContext.Provider>

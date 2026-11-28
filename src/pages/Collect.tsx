@@ -222,13 +222,13 @@ export function Collect() {
                 Drive 자료 목록 열기
               </button>
             ) : (
-              <button className="btn btn-sm" onClick={() => nav.go('settings')}>
-                연구 설정에서 Google 계정 연결
+              <button className="btn btn-sm" onClick={nav.openSettings}>
+                ⚙ 설정에서 Google 계정 연결
               </button>
             )}
             {driveOpen && <DriveImportModal onClose={() => setDriveOpen(false)} />}
           </Card>
-          <ObsidianSync importOnly onOpenSettings={() => nav.go('settings')} />
+          <ObsidianSync importOnly onOpenSettings={nav.openSettings} />
         </div>
       </section>
     </>

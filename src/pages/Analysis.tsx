@@ -595,7 +595,7 @@ export function Analysis() {
           >
             프로젝트 기본값으로 저장
           </button>
-          {!conn.ai && <span className="warn-tag">Claude API 키 필요 — <button className="link small" onClick={() => nav.go('settings')}>설정</button></span>}
+          {!conn.ai && <span className="warn-tag">Claude API 키 필요 — <button className="link small" onClick={nav.openSettings}>설정</button></span>}
         </div>
       </Card>
 

@@ -48,7 +48,6 @@ export function Sidebar({ page, onNavigate }: { page: PageKey; onNavigate: (p: P
   const { state, dispatch } = useStore();
   const { project, materials } = useProject();
   const nav = useNav();
-  const c = useConnections();
 
   return (
     <aside className="sidebar">
@@ -100,17 +99,6 @@ export function Sidebar({ page, onNavigate }: { page: PageKey; onNavigate: (p: P
       </nav>
 
       <div className="sidebar-foot">
-        <div className="conn-list">
-          <button className={`conn ${c.ai ? 'on' : ''}`} onClick={() => onNavigate('settings')} title="Claude 서버 연결 설정">
-            <i /> Claude AI {c.ai ? '연결됨' : '설정 필요'}
-          </button>
-          <button className={`conn ${c.obsidian ? 'on' : ''}`} onClick={() => onNavigate('settings')} title="Obsidian Vault 폴더">
-            <i /> Obsidian {c.obsidian ? c.vaultName : '미연결'}
-          </button>
-          <button className={`conn ${c.drive ? 'on' : ''}`} onClick={() => onNavigate('settings')} title="Google Drive">
-            <i /> Google Drive {c.drive ? '연결됨' : '미연결'}
-          </button>
-        </div>
         <p>자료는 로그인한 계정의 Supabase에 저장됩니다. 연구 설정에서 정기적으로 백업하세요.</p>
       </div>
     </aside>

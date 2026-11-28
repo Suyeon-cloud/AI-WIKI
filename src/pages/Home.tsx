@@ -56,9 +56,13 @@ export function Home() {
   const c = useConnections();
 
   const checks: { done: boolean; title: string; desc: string; action: string; run: () => void }[] = [
-    { done: c.ai, title: 'Claude API 키 설정', desc: 'AI 분석·집필·서지 추출에 사용', action: '설정하기', run: () => nav.go('settings') },
-    { done: c.obsidian, title: 'Obsidian Vault 폴더 연결', desc: '자료·AI 결과물을 Markdown 노트로 보관', action: '연결하기', run: () => nav.go('settings') },
-    { done: c.drive, title: 'Google Drive 연결', desc: 'Drive의 PDF·노트를 골라 가져오고, AI 결과물 저장', action: '연결하기', run: () => nav.go('settings') },
+    {
+      done: c.ai && c.obsidian && c.drive,
+      title: '연결 설정 (Claude API · Google Drive · Obsidian)',
+      desc: `Claude API ${c.ai ? '✓' : '설정 필요'} · Google Drive ${c.drive ? '✓' : '미연결'} · Obsidian ${c.obsidian ? '✓' : '미연결'}`,
+      action: '설정하기',
+      run: nav.openSettings,
+    },
     { done: !!project, title: '연구 프로젝트 만들기', desc: '논문 주제 = 라이브러리 폴더 = Obsidian/Drive 폴더', action: '만들기', run: nav.newProject },
     { done: materials.length > 0, title: '자료 모으기', desc: 'KCI에서 검색하거나 논문 PDF를 넣으면 초록·서지 자동 정리', action: '자료 수집', run: () => nav.go('collect') },
     { done: materials.some(hasMyView), title: '나의 관점 기록', desc: '자료마다 내 해석을 직접 적기 (AI가 대신 쓰지 않음)', action: '라이브러리', run: () => nav.go('library') },

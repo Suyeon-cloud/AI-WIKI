@@ -6,9 +6,10 @@ import { createProjectFolders, driveReady, obsidianReady } from '../lib/sync';
 import { Modal } from './ui';
 
 /** 어느 화면에서든 페이지 이동 · 새 프로젝트 창을 열 수 있게 */
-export const NavContext = createContext<{ go: (p: PageKey) => void; newProject: () => void; editProject: (p: Project) => void }>({
+export const NavContext = createContext<{ go: (p: PageKey) => void; newProject: () => void; editProject: (p: Project) => void; openSettings: () => void }>({
   go: () => undefined,
   newProject: () => undefined,
+  openSettings: () => undefined,
   editProject: () => undefined,
 });
 export const useNav = () => useContext(NavContext);
