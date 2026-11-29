@@ -401,6 +401,8 @@ export interface EvidenceRef {
   support: EvidenceSupport;
   /** 뒷받침 판단을 누가 했는지 */
   checkedBy?: 'ai' | 'researcher';
+  /** 근거 출처: 원문 · 초록 · 비교 카드 · 개별 분석 (초록과 원문 구분) */
+  source?: 'fulltext' | 'abstract' | 'card' | 'analysis';
 }
 
 /** 항목 근거 성격: 논문에 명시(인용 확인) · 기존 개별 분석 요약 · AI 추론 */
@@ -427,6 +429,10 @@ export interface Claim {
   text: string;
   kind: ClaimKind;
   evidence: EvidenceRef[];
+  /** 논문 내용에서 나온 주장인지, 연구자의 해석(기본 관점·나의 관점·연구 메모)에 기댄 주장인지 */
+  basis?: 'papers' | 'researcher';
+  /** 최종 주장이 이어받은 주제별 주장 id (중간 결과의 근거 유지) */
+  from?: string[];
 }
 export const SYNTH_SECTIONS = ['overview', 'commonalities', 'differences', 'trends', 'gaps', 'differentiation', 'questions'] as const;
 export type SynthSection = (typeof SYNTH_SECTIONS)[number];

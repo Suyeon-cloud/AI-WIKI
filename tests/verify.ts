@@ -46,6 +46,7 @@ import type { Analysis, AppState, Bib, CompareCard, Material, Project, Synthesis
 import { claimSupport, effectiveResult, emptyResult, newSynthesisDoc, normClaim, normCompare, normSynthesisDoc, orphanPaths, rehomeSyntheses, revertClaimEdit, setClaimEdit, synthesisCriteria, synthesisPath, synthesisState, trashProjectSyntheses } from '../src/lib/synthesis';
 import { createSynthesisStore, SynthesisConflictError } from '../src/lib/synthesis-store';
 import { effectiveCompare, parseCompareBatch, planCompare, runCompare, setCompareEdit } from '../src/lib/compare';
+import { GROUP_MAX, coverageOf, groupByTopic, materialBlock, planSynthesis, runSynthesis, verifyClaims } from '../src/lib/synthesize';
 import obsidianNote from './fixtures/obsidian-real-note.md';
 import v1Storage from './fixtures/v1-storage.json';
 
@@ -2178,6 +2179,105 @@ async function fulltextTests() {
   const r4 = await runCompare({ ...P, defaultView: '짧음' }, pm, many, { model: 'claude-haiku-5-5', generate: async (q) => { called++; return okGen(q); }, onBatch: () => undefined });
   ok(!r4.completed && r4.reason === 'blocked' && called === 0 && planCompare(many, { ...P, defaultView: '' }, 'claude-haiku-5-5', DEFAULT_COST, new Map()).blocked !== null, '저장된 기본 관점 4,000자 미달이면 호출 없이 차단');
   ok(normalizeMaterial({ ...cm('bad'), compare: { fields: { results: { text: '근거 없는 명시', from: 'ai', basis: 'stated', evidence: [] } }, key: 'k', viewHash: 'v', at: '2026-11-20T00:00:00Z' } })!.compare!.fields.results!.basis === 'inferred', '저장 데이터에서도 인용 확인 없는 "명시"는 추론으로');
+  }
+  {
+  section('17-23. 주제별·최종 종합 엔진: 분할 · 근거 검증 · 누락·중복 방지 · 중단·재개 · 저장 실패 · 기준 변경');
+  const P = normalizeProject({ id: 'PY', name: '종합 엔진', topic: 'AI 미디어 큐레이션', keywords: ['AI'], defaultView: '가'.repeat(4100), triageTopics: ['이미지', '영상'], createdAt: '2026-01-01T00:00:00.000Z' })!;
+  const ABS = (i: string) => `본 연구는 이미지 큐레이션 수업 ${i}의 효과를 분석하였다. 학습자 몰입이 높아졌다.`;
+  const tri = (topics: string[], fin?: string[]) => ({ ai: { tier: '핵심', score: 80, topics, reason: 'r', basis: 'abstract', key: 'k', viewHash: 'v', at: '2026-11-20T00:00:00Z' }, ...(fin ? { final: { tier: '핵심', topics: fin, selected: true, at: '2026-11-21T00:00:00Z' } } : {}) });
+  const ym = (id: string, extra: Record<string, unknown> = {}) => normalizeMaterial({ id, title: `종합 자료 ${id}`, sourceType: 'PDF', createdAt: '2026-11-01T00:00:00.000Z', projectId: 'PY', abstract: ABS(id), ...extra })!;
+  const A = ym('a1', { triage: tri(['이미지', '영상']) });
+  const B = ym('a2', { triage: tri(['영상'], ['이미지']), myView: '이 논문은 내 연구와 방법이 비슷하다고 생각한다.' });
+  const C = ym('a3', { triage: tri(['영상']) });
+  const D = ym('a4');
+  const targets = [A, B, C, D];
+  const groups = groupByTopic(targets);
+  eq(groups.map((g) => [g.topic, g.materialIds]), [['영상', ['a3']], ['이미지', ['a1', 'a2']], ['미분류', ['a4']]], '연구자 판단 우선 첫 주제로 한 번씩만 배정 · 미분류 묶음');
+  eq(coverageOf(groups, targets), { missing: [], duplicated: [] }, '누락·중복 없음');
+  const big = Array.from({ length: 40 }, (_, i) => ym(`b${i}`, { triage: tri(i % 3 ? ['이미지', '영상'] : ['영상']) }));
+  const bg = groupByTopic(big);
+  ok(bg.every((g) => g.materialIds.length <= GROUP_MAX) && coverageOf(bg, big).missing.length === 0 && coverageOf(bg, big).duplicated.length === 0 && bg.some((g) => /\(1\/2\)/.test(g.topic)), `큰 주제는 나누되 누락·중복 없음 (40건 → ${bg.map((g) => g.materialIds.length).join('+')})`);
+  const blk = materialBlock(B);
+  ok(blk.indexOf('[논문 내용]') < blk.indexOf('[연구자 해석 — 논문 내용이 아님]') && blk.includes('나의 관점: 이 논문은') && blk.includes('(정보 부족)'), '자료 블록: 논문 내용과 연구자 해석 구분, 근거 성격 표시');
+  // 근거 검증
+  const fullDoc: FullTextDoc = buildFullText('a3', 'a3.pdf', ['제1장 서론\n영상 큐레이션은 학습 동기를 높인다고 보고되었다.', '제4장 결과\n실험 집단의 성취도가 통제 집단보다 높았다.'], 2, new Date('2026-11-20T00:00:00Z'));
+  const docs = new Map([['a3', fullDoc]]);
+  const msMap = new Map(targets.map((m) => [m.id, m]));
+  const allowed = new Set(['a1', 'a2', 'a3']);
+  const vc = verifyClaims([
+    { text: '이미지 큐레이션은 몰입을 높였다', kind: 'supported', basis: 'papers', evidence: [{ materialId: 'a1', quote: '학습자 몰입이 높아졌다.', supports: 'supports' }, { materialId: 'zzz', quote: 'x', supports: 'supports' }] },
+    { text: '영상 수업 성취도 향상', kind: 'supported', basis: 'papers', evidence: [{ materialId: 'a3', quote: '실험 집단의 성취도가 통제 집단보다 높았다.', supports: 'partial' }] },
+    { text: '지어낸 인용', kind: 'supported', basis: 'papers', evidence: [{ materialId: 'a2', quote: '이 문장은 어디에도 없는 가짜 인용 문장입니다.', supports: 'supports' }] },
+    { text: '근거 없음', kind: 'supported', basis: 'papers', evidence: [] },
+    { text: '연구자 관점과 같은 방향', kind: 'inference', basis: 'researcher', evidence: [{ materialId: 'a2', quote: '', supports: '' }] },
+  ], 't1-commonalities', allowed, msMap, docs);
+  ok(vc[0].evidence.length === 1 && vc[0].evidence[0].match === 'exact' && vc[0].evidence[0].source === 'abstract' && !vc[0].evidence[0].pages && vc[0].kind === 'supported', '초록 인용 일치 (쪽 없음) · 대상 밖 id 제거');
+  ok(vc[1].evidence[0].source === 'fulltext' && vc[1].evidence[0].pages === '2' && vc[1].evidence[0].support === 'partial', '원문 인용: 실제 쪽 번호 · 뒷받침은 따로');
+  ok(vc[2].evidence[0].match === 'none' && !vc[2].evidence[0].quote && vc[2].kind === 'inference', '확인되지 않는 인용 문구는 버리고 추론으로');
+  ok(vc[3].kind === 'insufficient', '근거 없는 "뒷받침" 주장은 근거 부족');
+  ok(vc[4].basis === 'researcher' && vc[4].evidence[0].match === 'unchecked', '연구자 해석 주장 구분 (인용 없으면 확인 전)');
+  ok(vc.map((c) => c.id).join() === 't1-commonalities-1,t1-commonalities-2,t1-commonalities-3,t1-commonalities-4,t1-commonalities-5', '주장 id 부여');
+  // 실행
+  let doc0 = newSynthesisDoc(P, targets, 'claude-sonnet-5-5', 'synA', new Date('2026-11-29T00:00:00Z'));
+  doc0 = setClaimEdit(doc0, 'f-overview-1', { note: '미리 남긴 연구자 메모' });
+  const plan = planSynthesis(P, targets, doc0, DEFAULT_COST);
+  ok(plan.pendingGroups.length === 3 && plan.final && plan.estimate.calls === 4 && plan.blocked === null, '계획: 주제 3묶음 + 최종 1회 · 비용 추정');
+  const calls: string[] = [];
+  const gen = (o: { fail?: number; abortAfter?: number; ac?: AbortController } = {}): TriageGenerate => async (q) => {
+    calls.push(q.content.includes('주제별 분석 결과') ? 'final' : (q.content.match(/주제 묶음 '([^']+)'/) ?? [])[1]);
+    if (o.fail && calls.length === o.fail) throw new Error('API 오류');
+    if (o.ac && o.abortAfter && calls.length === o.abortAfter) o.ac.abort();
+    if (q.content.includes('주제별 분석 결과')) {
+      const ids = [...q.content.matchAll(/\[(t\d+-[a-z]+-\d+)\]/g)].map((m) => m[1]);
+      return { data: { overview: [{ text: '종합 개요', kind: 'supported', basis: 'papers', evidence: [], from: ids.slice(0, 2) }], commonalities: [{ text: '공통', kind: 'inference', basis: 'papers', evidence: [{ materialId: 'a4', quote: ABS('a4'), supports: 'supports' }, { materialId: 'ghost', quote: 'x', supports: 'supports' }], from: ['t9-fake-1'] }], differences: [], trends: [], gaps: [{ text: '분석 문헌에서 장기 효과 연구 없음', kind: 'supported', basis: 'papers', evidence: [], from: [] }], differentiation: [{ text: '내 연구는 영상 큐레이션을 다룬다', kind: 'inference', basis: 'researcher', evidence: [], from: [] }], questions: [] }, model: 'claude-sonnet-5-5', usage: { inputTokens: 100, outputTokens: 50 } };
+    }
+    const id = (q.content.match(/<자료 id="([^"]+)">/) ?? [])[1];
+    return { data: { commonalities: [{ text: `묶음 공통 ${id}`, kind: 'supported', basis: 'papers', evidence: [{ materialId: id, quote: ABS(id).split('. ')[1], supports: 'supports' }] }], differences: [], trends: [], gaps: [] }, model: 'claude-sonnet-5-5', usage: { inputTokens: 100, outputTokens: 50 } };
+  };
+  const saves: SynthesisDoc[] = [];
+  let rev = 0;
+  const save = async (d: SynthesisDoc) => { rev++; const s = { ...d, revision: rev }; saves.push(s); return s; };
+  const r = await runSynthesis(P, targets, doc0, { generate: gen(), save, docs, cost: DEFAULT_COST, costOf: () => 0.01 });
+  ok(r.completed && saves.length === 4 && calls.join() === '영상,이미지,미분류,final', '주제 3묶음 → 최종, 단계마다 저장');
+  const fin = r.doc;
+  const ov = fin.result.overview[0];
+  ok(ov.from!.length === 2 && ov.evidence.length >= 1 && ov.kind === 'supported', '최종 주장이 이어받은 주제별 주장의 근거를 유지');
+  ok(fin.result.commonalities[0].evidence.every((e) => e.materialId !== 'ghost') && !fin.result.commonalities[0].from, '최종에서도 대상 밖 id·없는 주제 주장 id 제거');
+  ok(fin.result.gaps[0].kind === 'insufficient', '근거 없는 연구 공백은 근거 부족으로 (일반화 방지)');
+  ok(fin.result.differentiation[0].basis === 'researcher', '차별성은 연구자 해석으로 구분');
+  ok(fin.edits['f-overview-1']?.note === '미리 남긴 연구자 메모' && fin.status === 'done' && fin.progress.final && fin.usage!.costUsd > 0.039, '연구자 수정본 보존 · 상태·사용량 기록');
+  const allIds = fin.topicResults.flatMap((t) => t.materialIds);
+  ok(allIds.length === 4 && new Set(allIds).size === 4, '중간 결과에도 누락·중복 없음');
+  // 중단 → 재개
+  calls.length = 0; saves.length = 0; rev = 0;
+  const ac = new AbortController();
+  const r1 = await runSynthesis(P, targets, doc0, { generate: gen({ ac, abortAfter: 1 }), save, docs, signal: ac.signal, cost: DEFAULT_COST });
+  ok(!r1.completed && r1.reason === 'stopped' && r1.doc.progress.topics.done.length === 1 && saves.length === 1, '중단: 끝난 묶음 1개만 저장하고 멈춤');
+  calls.length = 0;
+  const r2 = await runSynthesis(P, targets, r1.doc, { generate: gen(), save, docs, cost: DEFAULT_COST });
+  ok(r2.completed && calls.join() === '이미지,미분류,final' && r2.doc.topicResults.length === 3, '재개: 남은 묶음과 최종만');
+  ok(planSynthesis(P, targets, r2.doc, DEFAULT_COST).estimate.calls === 0, '완료 후 다시 할 호출 없음');
+  // 저장 실패
+  calls.length = 0;
+  let n = 0;
+  const r3 = await runSynthesis(P, targets, doc0, { generate: gen(), save: async (d) => { if (++n === 2) throw new Error('Storage 오류'); return { ...d, revision: n }; }, docs, cost: DEFAULT_COST });
+  ok(!r3.completed && r3.reason === 'save_failed' && /Storage 오류/.test(r3.message!) && calls.length === 2 && r3.doc.progress.topics.done.length === 1, '저장 실패: 다음 단계로 넘어가지 않고 마지막 저장분 유지');
+  // AI 오류
+  calls.length = 0;
+  const r4 = await runSynthesis(P, targets, doc0, { generate: gen({ fail: 2 }), save, docs, cost: DEFAULT_COST });
+  ok(!r4.completed && r4.reason === 'error' && r4.doc.progress.topics.done.length === 1, 'AI 오류: 멈추고 끝난 단계 유지');
+  // 기준 변경 · 관점 차단
+  calls.length = 0;
+  const r5 = await runSynthesis({ ...P, defaultView: '나'.repeat(4100) }, targets, r1.doc, { generate: gen(), save, docs, cost: DEFAULT_COST });
+  ok(!r5.completed && r5.reason === 'stale' && /기본 관점/.test(r5.message!) && calls.length === 0 && r5.doc === r1.doc, '기준이 바뀌면 이어서 실행하지 않음 (기존 결과 그대로)');
+  const r6 = await runSynthesis({ ...P, defaultView: '짧음' }, targets, doc0, { generate: gen(), save, docs, cost: DEFAULT_COST });
+  ok(!r6.completed && r6.reason === 'blocked' && calls.length === 0, '기본 관점 4,000자 미달이면 호출 없이 차단');
+  // 저장소와 함께
+  const mem = new Map<string, unknown>();
+  const sstore = createSynthesisStore({ local: { get: async (k) => mem.get(k), put: async (k, v) => { mem.set(k, JSON.parse(JSON.stringify(v))); }, del: async (k) => { mem.delete(k); } } });
+  let expected = 0;
+  const viaStore = await runSynthesis(P, targets, doc0, { generate: gen(), save: async (d) => { const s = await sstore.save('userY', d, expected); expected = s.doc.revision; return s.doc; }, docs, cost: DEFAULT_COST });
+  ok(viaStore.completed && viaStore.doc.revision === 4 && normSynthesisDoc(mem.get('userY:synA'))!.result.overview.length === 1, '기존 저장소로 단계마다 판 번호를 올려 저장');
   }
   }
   const noLim = { ...aiA, limitations: undefined, citationCandidate: '' };

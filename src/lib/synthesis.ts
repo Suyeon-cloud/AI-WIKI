@@ -58,6 +58,7 @@ export function normEvidence(x: unknown, allowed?: Set<string>): EvidenceRef | u
     match: oneOf(EVIDENCE_MATCHES, x.match, 'unchecked'),
     support: oneOf(EVIDENCE_SUPPORTS, x.support, 'unchecked'),
     ...(x.checkedBy === 'ai' || x.checkedBy === 'researcher' ? { checkedBy: x.checkedBy } : {}),
+    ...(['fulltext', 'abstract', 'card', 'analysis'].includes(x.source as string) ? { source: x.source as EvidenceRef['source'] } : {}),
   };
 }
 const evidenceList = (x: unknown, allowed?: Set<string>) => (Array.isArray(x) ? x.map((e) => normEvidence(e, allowed)).filter((e): e is EvidenceRef => !!e).slice(0, MAX_EVIDENCE) : []);
@@ -87,7 +88,8 @@ export function normClaim(x: unknown, allowed?: Set<string>): Claim | undefined 
   let kind = oneOf(CLAIM_KINDS, x.kind, 'inference');
   // 근거가 하나도 없으면 '근거로 뒷받침'일 수 없다
   if (kind === 'supported' && !evidence.length) kind = 'insufficient';
-  return { id: x.id, text: str(x.text, 3000)!, kind, evidence };
+  const from = Array.isArray(x.from) ? x.from.filter((v): v is string => typeof v === 'string' && CLAIM_ID.test(v)).slice(0, 20) : [];
+  return { id: x.id, text: str(x.text, 3000)!, kind, evidence, ...(x.basis === 'researcher' || x.basis === 'papers' ? { basis: x.basis } : {}), ...(from.length ? { from } : {}) };
 }
 
 export const emptyResult = (): SynthesisResult => Object.fromEntries(SYNTH_SECTIONS.map((s) => [s, []])) as unknown as SynthesisResult;
@@ -294,7 +296,7 @@ export function effectiveResult(d: SynthesisDoc): SynthesisResult {
       const evidence = e?.evidence ?? c.evidence;
       let kind = e?.kind ?? c.kind;
       if (kind === 'supported' && !evidence.length) kind = 'insufficient';
-      out[s].push({ id: c.id, text: e?.text ?? c.text, kind, evidence });
+      out[s].push({ id: c.id, text: e?.text ?? c.text, kind, evidence, ...(c.basis ? { basis: c.basis } : {}), ...(c.from ? { from: c.from } : {}) });
     }
   return out;
 }
