@@ -1,6 +1,7 @@
 // /api/oa-pdf 보안·다운로드 테스트 — 실제 네트워크·DNS 없이 가짜 응답만 사용
 import assert from 'node:assert/strict';
-import { isPublicIp, checkUrl } from '../server/secure-fetch.mjs';
+import { isPublicIp, checkUrl, pinnedLookup } from '../server/secure-fetch.mjs';
+import nodeNet from 'node:net';
 import { createLimiter, createOaPdfHandler, MAX_PDF_BYTES, oaCandidates } from '../server/oa-pdf.mjs';
 
 const env = { VITE_SUPABASE_URL: 'https://example.supabase.co', VITE_SUPABASE_PUBLISHABLE_KEY: 'public-test' };
@@ -203,4 +204,30 @@ console.log('PASS: private / loopback / link-local / metadata / mapped IPv6 addr
   assert.ok(retry.status === 'ok' && tries === 2, '초당 한도 429는 짧게 재시도');
   assert.equal(toCandidates({ results: 'x' }).length, 0);
   console.log('PASS: /api/oa-search — login, title/year only, search.title without API key, candidate cleanup, daily budget reported, short 429 retry');
+}
+
+// 실제 Node 연결 코드로 IP 고정 lookup 확인 (로컬 TCP 서버만 사용, 외부 연결 없음)
+// Node 20+의 autoSelectFamily는 lookup을 { all: true }로 불러 주소 배열을 기대한다 — 예전 방식으로만 답해 모든 다운로드가 실패했던 회귀
+{
+  const server = nodeNet.createServer((sock) => sock.end('ok'));
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const port = server.address().port;
+  const connect = (lk, opts = {}) =>
+    new Promise((resolve) => {
+      const asked = [];
+      const sock = nodeNet.connect({ host: 'pinned.example.invalid', port, lookup: (h, o, cb) => { asked.push(h); lk(h, o, cb); }, ...opts });
+      let got = '';
+      sock.on('data', (d) => (got += d));
+      sock.on('end', () => resolve({ ok: got === 'ok', asked }));
+      sock.on('error', (e) => resolve({ ok: false, error: e.code ?? e.message, asked }));
+    });
+  const old = await connect((_h, _o, cb) => cb(null, '127.0.0.1', 4));
+  assert.ok(!old.ok && old.error === 'ERR_INVALID_IP_ADDRESS', `수정 전 방식은 기본 연결에서 실패함을 재현: ${old.error}`);
+  const auto = await connect(pinnedLookup('127.0.0.1', 4));
+  assert.ok(auto.ok, `기본 연결(autoSelectFamily)에서 고정 IP로 연결: ${auto.error ?? ''}`);
+  const legacy = await connect(pinnedLookup('127.0.0.1', 4), { autoSelectFamily: false });
+  assert.ok(legacy.ok, `예전 방식 lookup 호출도 연결: ${legacy.error ?? ''}`);
+  assert.ok([...auto.asked, ...legacy.asked].every((h) => h === 'pinned.example.invalid'), '원래 호스트 이름으로만 묻고, 확인한 IP 하나로만 연결');
+  server.close();
+  console.log('PASS: pinned-IP lookup works with Node autoSelectFamily ({ all: true }) and legacy lookup on a real socket; the old 3-arg form reproduces ERR_INVALID_IP_ADDRESS');
 }

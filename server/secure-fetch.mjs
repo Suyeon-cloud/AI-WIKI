@@ -97,12 +97,23 @@ export async function resolvePublic(host, lookup = (h) => dnsPromises.lookup(h, 
   return { address: list[0].address, family: list[0].family ?? net.isIP(list[0].address) };
 }
 
+/**
+ * 확인한 IP 하나로만 연결하는 lookup (다른 주소로 다시 묻지 않음 — DNS 재바인딩 차단).
+ * Node 20+는 autoSelectFamily(기본 켜짐) 때문에 lookup을 { all: true }로 불러 주소 배열을 기대한다.
+ * 예전 방식(address, family)으로만 답하면 'Invalid IP address: undefined'로 모든 연결이 실패한다.
+ */
+export const pinnedLookup = (address, family) => (_host, opts, cb) => {
+  const done = typeof opts === 'function' ? opts : cb;
+  if (opts && typeof opts === 'object' && opts.all) done(null, [{ address, family }]);
+  else done(null, address, family);
+};
+
 /** 기본 연결: 확인한 IP로 고정 (SNI·Host는 원래 호스트) */
 function nodeRequest(u, { address, family, headers, signal }) {
   return new Promise((resolve, reject) => {
     const req = https.request(
       { protocol: 'https:', hostname: u.hostname, port: 443, path: `${u.pathname}${u.search}`, method: 'GET', headers, servername: u.hostname.replace(/^\[|\]$/g, ''), signal,
-        lookup: (_h, _o, cb) => cb(null, address, family), agent: false },
+        lookup: pinnedLookup(address, family), agent: false },
       (res) => resolve({ status: res.statusCode ?? 0, headers: res.headers, body: res, destroy: () => res.destroy() }),
     );
     req.on('error', reject);
