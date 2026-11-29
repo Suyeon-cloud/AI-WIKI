@@ -180,6 +180,49 @@ interface Para {
   role?: TemplateRole; // 양식 스타일을 적용할 수 있는 본문 문단의 역할 (표지·목차 등은 없음 → 내장 서식 유지)
   gap?: boolean; // 겉표지·속표지의 빈 줄 — 양식 적용 시 글꼴이 달라 쪽이 넘치지 않도록 줄 높이를 줄인다
   obj?: { kind: 'table'; rows: string[][] } | { kind: 'pic'; bin: string; width: number; height: number }; // 표·그림 개체 문단
+  flex?: boolean; // 표지·심사청구서·인정서의 빈 줄 중 쪽이 넘칠 때 줄일 수 있는 줄 (출력에는 영향 없음)
+}
+
+/** 표지 쪽 맞춤에 쓰는 지면 정보 (mm). 양식이 있으면 양식 쪽 설정에서 계산 */
+export interface FrontLayout {
+  bodyMm: number;
+  textMm: number;
+  /** 양식 적용 시 빈 줄 글자 크기 (pt) */
+  gapPt?: number;
+}
+export const BUILTIN_LAYOUT: FrontLayout = { bodyMm: 260 - 35 - 30, textMm: 190 - 30 - 20 };
+const PT_MM = 25.4 / 72;
+/** 글자 폭 단위: 한글·한자·전각 1, 그 밖 0.55 (줄 수 어림용) */
+const textUnits = (s: string) => [...s].reduce((a, ch) => a + (/[\u1100-\u11ff\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]/.test(ch) ? 1 : 0.55), 0);
+/** 줄 간격 160% 문단 한 개의 높이(mm) 어림: 글자 크기 × 1.6 × 줄 수 */
+export function paraHeightMm(p: Pick<Para, 'text' | 'char' | 'gap'>, layout: FrontLayout): number {
+  const size = p.gap && layout.gapPt !== undefined ? layout.gapPt : CHARS[p.char].size;
+  const perLine = Math.max(1, Math.floor(layout.textMm / (size * PT_MM)));
+  const lines = p.text ? Math.max(1, Math.ceil(textUnits(p.text) / perLine)) : 1;
+  return lines * size * 1.6 * PT_MM;
+}
+/**
+ * 한 쪽 분량이 지면을 넘으면 줄일 수 있는 빈 줄만 덜어낸다 (가장 긴 빈 줄 묶음부터 한 줄씩).
+ * 글자 줄·순서·내용은 그대로. 넘치지 않으면 아무것도 바꾸지 않는다 (기존 출력과 같음).
+ */
+export function fitPage(ps: Para[], layout: FrontLayout, extraMm = 0): Para[] {
+  const out = [...ps];
+  const limit = layout.bodyMm * 0.97; // 한글의 실제 줄 높이와 어림 차이를 감안한 여유
+  const total = () => extraMm + out.reduce((a, p) => a + paraHeightMm(p, layout), 0);
+  while (total() > limit) {
+    let best = -1;
+    let bestLen = 0;
+    for (let i = 0; i < out.length; ) {
+      if (!out[i].flex) { i++; continue; }
+      let j = i;
+      while (j < out.length && out[j].flex) j++;
+      if (j - i > bestLen) { bestLen = j - i; best = i; }
+      i = j;
+    }
+    if (best < 0) break;
+    out.splice(best + bestLen - 1, 1);
+  }
+  return out;
 }
 
 /** 업로드 양식 (2단계). 넘기지 않으면 지금까지와 바이트까지 같은 출력 */
@@ -209,9 +252,9 @@ const noteXml = (n: number, text: string, ref: NoteRef = NOTE_STYLE) =>
 /** 표지용 글자 사이 띄우기: '홍길동' → '홍   길   동' */
 const spaced = (s: string, gap = '   ') => (/^[가-힣]{2,4}$/.test(s.trim()) ? [...s.trim()].join(gap) : s);
 
-function front(d: ThesisDoc): Para[] {
+function front(d: ThesisDoc, layout: FrontLayout = BUILTIN_LAYOUT): Para[] {
   const deg = `${d.degree}학위논문`;
-  const blank = (n: number, ch: CharKey = 'info'): Para[] => Array.from({ length: n }, () => ({ text: '', char: ch, para: 'center' }));
+  const blank = (n: number, ch: CharKey = 'info'): Para[] => Array.from({ length: n }, () => ({ text: '', char: ch, para: 'center', flex: true }));
   const dept = d.department || '○○학과';
   const name = d.student || '홍길동';
   // 겉표지·속표지의 빈 줄은 gap으로 표시 (양식이 없으면 출력은 이전과 같다)
@@ -231,9 +274,9 @@ function front(d: ThesisDoc): Para[] {
     { text: spaced(name, '     '), char: 'info', para: 'center' },
   ];
   const date = `${d.year} 년   ${d.month} 월     일`;
-  const out: Para[] = [
-    ...cover(false), // 겉표지
-    ...cover(true), // 속표지
+  // 쪽마다 한 쪽에 들어가게 (겉표지는 구역 설정 문단 한 줄이 더 있음)
+  const firstLine = paraHeightMm({ text: '', char: 'info' }, layout);
+  const request: Para[] = [
     // 심사청구서 (서식 3)
     { text: '', char: 'info', para: 'center', pageBreak: true },
     ...blank(1),
@@ -252,6 +295,8 @@ function front(d: ThesisDoc): Para[] {
     { text: '한국외국어대학교 대학원', char: 'info', para: 'center' },
     { text: dept, char: 'info', para: 'center' },
     { text: spaced(name, '     '), char: 'info', para: 'center' },
+  ];
+  const approval: Para[] = [
     // 인정서 (서식 4)
     { text: '', char: 'info', para: 'center', pageBreak: true },
     ...blank(3),
@@ -263,7 +308,7 @@ function front(d: ThesisDoc): Para[] {
     ...blank(2),
     { text: '한국외국어대학교 대학원', char: 'info', para: 'center' },
   ];
-  return out;
+  return [...fitPage(cover(false), layout, firstLine), ...fitPage(cover(true), layout), ...fitPage(request, layout), ...fitPage(approval, layout)];
 }
 
 /** 본문 텍스트 → 문단: '## ' 절 제목, '### ' 항 제목, 빈 줄은 무시. '[^1]' 각주 표시와 '[^1]: 내용' 정의를 처리한다 */
@@ -342,8 +387,8 @@ export const sectionsOf = (text: string) =>
     .filter((l) => /^##\s+/.test(l.trim()) && !/^###/.test(l.trim()))
     .map((l) => stripMarks(l.trim().replace(/^##\s+/, '')));
 
-export function thesisParagraphs(d: ThesisDoc, bins: Map<HwpxFigure, string> = new Map()): Para[] {
-  const ps: Para[] = front(d);
+export function thesisParagraphs(d: ThesisDoc, bins: Map<HwpxFigure, string> = new Map(), layout: FrontLayout = BUILTIN_LAYOUT): Para[] {
+  const ps: Para[] = front(d, layout);
   if (d.abstractKo?.trim()) {
     ps.push({ text: '국 문 초 록', char: 'chapter', para: 'chapter', pageBreak: true });
     ps.push({ text: d.titleKo, char: 'section', para: 'center' }, { text: '', char: 'body', para: 'center' });
@@ -452,15 +497,39 @@ function buildSection(ps: Para[], char: Record<CharKey, number>, para: Record<Pa
 
 const CELL_MARGIN = { l: 510, r: 510, t: 141, b: 141 };
 /** 칸 너비: 번호·연도처럼 짧은 열은 좁게 (글자 수 기준, 최소·최대 제한) */
-function colWidths(rows: string[][], total: number): number[] {
+/**
+ * 칸 너비 (합계 = 본문 폭):
+ * - 짧은 열(번호·연도처럼 자료 칸이 한 줄 6자 이하): 그 글자에 맞춘 고정 폭 (머리글은 줄바꿈되므로 4자까지만 반영)
+ * - 긴 글 열: 한 줄에 최소 4자가 들어가는 폭을 먼저 주고, 남는 폭은 내용 분량(√글자 수)에 비례해 나눈다
+ * 긴 글 열이 지나치게 좁아져 행이 비정상적으로 길어지지 않게 한다.
+ */
+export function colWidths(rows: string[][], total: number): number[] {
   const n = Math.max(...rows.map((r) => r.length));
-  const weight = Array.from({ length: n }, (_, c) => {
-    const len = Math.max(...rows.map((r) => Math.min(60, (r[c] ?? '').length)));
-    return Math.max(2, Math.min(16, len));
-  });
-  const sum = weight.reduce((a, b) => a + b, 0);
-  const ws = weight.map((w) => Math.floor((total * w) / sum));
-  ws[n - 1] += total - ws.reduce((a, b) => a + b, 0); // 합계를 본문 폭에 정확히 맞춤
+  const CHAR = 1000; // 10pt 한 글자 ≈ 1000 HWPUNIT
+  const PAD = CELL_MARGIN.l + CELL_MARGIN.r + 300;
+  const lineMax = (t: string) => Math.max(0, ...t.split('\n').map(textUnits));
+  const dataLongest = (c: number) => Math.max(0, ...rows.slice(1).map((r) => lineMax(r[c] ?? '')));
+  const head = (c: number) => Math.min(4, lineMax(rows[0]?.[c] ?? ''));
+  const amount = (c: number) => rows.reduce((a, r) => a + textUnits(r[c] ?? ''), 0);
+  const short = Array.from({ length: n }, (_, c) => dataLongest(c) <= 6);
+  const fixed = short.map((sh, c) => (sh ? Math.max(2600, Math.ceil(Math.max(dataLongest(c), head(c))) * CHAR + PAD) : 0));
+  const longCols = short.map((sh, c) => (sh ? -1 : c)).filter((c) => c >= 0);
+  const base = 4 * CHAR + PAD;
+  let rest = total - fixed.reduce((x, y) => x + y, 0);
+  if (!longCols.length || rest < longCols.length * base) {
+    // 열이 많아 최소 폭도 못 주면 모든 열을 분량 비례로
+    const w = Array.from({ length: n }, (_, c) => Math.sqrt(Math.max(1, amount(c))));
+    const sum = w.reduce((x, y) => x + y, 0);
+    const ws = w.map((x) => Math.floor((total * x) / sum));
+    ws[n - 1] += total - ws.reduce((x, y) => x + y, 0);
+    return ws;
+  }
+  rest -= longCols.length * base;
+  const w = longCols.map((c) => Math.sqrt(Math.max(1, amount(c))));
+  const sum = w.reduce((x, y) => x + y, 0);
+  const ws = [...fixed];
+  longCols.forEach((c, k) => (ws[c] = base + Math.floor((rest * w[k]) / sum)));
+  ws[longCols[longCols.length - 1]] += total - ws.reduce((x, y) => x + y, 0); // 합계를 본문 폭에 정확히 맞춤
   return ws;
 }
 function tableXml(rows0: string[][], no: number, width: number, border: number, charId: number, paraId: number): string {
@@ -478,9 +547,10 @@ function tableXml(rows0: string[][], no: number, width: number, border: number, 
     );
   };
   return (
-    `<hp:tbl id="${1900000000 + no}" zOrder="${no}" numberingType="TABLE" textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" pageBreak="CELL" repeatHeader="1" rowCnt="${rows.length}" colCnt="${n}" cellSpacing="0" borderFillIDRef="${border}" noAdjust="0">` +
+    `<hp:tbl id="${1900000000 + no}" zOrder="${no}" numberingType="TABLE" textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" pageBreak="TABLE" repeatHeader="1" rowCnt="${rows.length}" colCnt="${n}" cellSpacing="0" borderFillIDRef="${border}" noAdjust="0">` +
     `<hp:sz width="${width}" widthRelTo="ABSOLUTE" height="${rowH * rows.length}" heightRelTo="ABSOLUTE" protect="0"/>` +
-    '<hp:pos treatAsChar="1" affectLSpacing="0" flowWithText="1" allowOverlap="0" holdAnchorAndSO="0" vertRelTo="PARA" horzRelTo="COLUMN" vertAlign="TOP" horzAlign="LEFT" vertOffset="0" horzOffset="0"/>' +
+    // 글자처럼 취급하지 않고 문단에 붙여(본문과 함께 흐름) 쪽 경계에서 셀 안까지 나눌 수 있게 한다
+    '<hp:pos treatAsChar="0" affectLSpacing="0" flowWithText="1" allowOverlap="0" holdAnchorAndSO="0" vertRelTo="PARA" horzRelTo="COLUMN" vertAlign="TOP" horzAlign="LEFT" vertOffset="0" horzOffset="0"/>' +
     '<hp:outMargin left="0" right="0" top="0" bottom="0"/>' +
     `<hp:inMargin left="${CELL_MARGIN.l}" right="${CELL_MARGIN.r}" top="${CELL_MARGIN.t}" bottom="${CELL_MARGIN.b}"/>` +
     rows.map((r, ri) => `<hp:tr>${r.map((t, ci) => cell(t, ri, ci)).join('')}</hp:tr>`).join('') +
@@ -604,7 +674,13 @@ export function thesisXml(d: ThesisDoc, tpl?: HwpxTemplate) {
   const bins = new Map<HwpxFigure, string>();
   const images: { id: string; data: Uint8Array }[] = [];
   for (const f of d.figures ?? []) if (f.kind === '그림' && f.png?.data.length) { const id = `image${images.length + 1}`; bins.set(f, id); images.push({ id, data: f.png.data }); }
-  const ps = journal ? journalParagraphs(d, bins) : thesisParagraphs(d, bins);
+  const tp = tpl?.page;
+  const hu = (v: number) => (v * 25.4) / 7200;
+  const layout: FrontLayout = {
+    ...(tp ? { bodyMm: hu(tp.height - tp.margin.top - tp.margin.bottom - tp.margin.header - tp.margin.footer), textMm: hu(tp.width - tp.margin.left - tp.margin.right - tp.margin.gutter) } : BUILTIN_LAYOUT),
+    ...(gap !== undefined ? { gapPt: GAP_PT } : {}),
+  };
+  const ps = journal ? journalParagraphs(d, bins) : thesisParagraphs(d, bins, layout);
   let border: number | undefined;
   if (ps.some((p) => p.obj?.kind === 'table')) ({ xml: header, id: border } = addTableBorder(header));
   return { header, section: buildSection(ps, char, para, journal, tpl, noteRef, gap, border), ps, images };

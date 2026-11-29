@@ -40,13 +40,13 @@ import { DEFAULT_COST, costUsd, estimate, normCost, usageCost } from '../src/lib
 import { thesisContext } from '../src/lib/prompts';
 import { PAPER_MAX_TOKENS, autoSectionIds, cacheHit, collectionRequest, compactBlock, finishPaper, paperCacheKey, paperRequest, writingEvidence } from '../src/lib/paper-analysis';
 import { planTranscriptEnrich, summarizeTranscript, transcriptPatch, type YtField } from '../src/lib/yt-enrich';
-import { buildThesisHwpx, thesisXml, zipStore, type HwpxFigure, type ThesisDoc } from '../src/lib/hwpx';
+import { buildThesisHwpx, colWidths, thesisXml, zipStore, type HwpxFigure, type ThesisDoc } from '../src/lib/hwpx';
 import sampleThesis from '../.claude/skills/hufs-thesis-writing/examples/sample-thesis.json';
 import type { Analysis, AppState, Bib, CompareCard, Material, Project, SynthesisDoc, ThesisChapter, ThesisFigure } from '../src/types';
 import { claimSupport, effectiveResult, emptyResult, newSynthesisDoc, normClaim, normCompare, normSynthesisDoc, orphanPaths, rehomeSyntheses, revertClaimEdit, setClaimEdit, synthesisCriteria, synthesisPath, synthesisState, trashProjectSyntheses } from '../src/lib/synthesis';
 import { createSynthesisStore, SynthesisConflictError } from '../src/lib/synthesis-store';
 import { effectiveCompare, parseCompareBatch, planCompare, runCompare, setCompareEdit } from '../src/lib/compare';
-import { pngSize, tableRowsOf, captionChapters, checkFigures, figureLists, figureListsMarkdown, figureNumbers, resolveRefs } from '../src/lib/figures';
+import { compactCompareRows, pngSize, tableRowsOf, captionChapters, checkFigures, figureLists, figureListsMarkdown, figureNumbers, resolveRefs } from '../src/lib/figures';
 import { chapterRole, chapterTerms, citeKey, figureRefsBlock, linkInfo, recommendForChapter, synthesisWritingBlock } from '../src/lib/writing-link';
 import { barSvg, checkPartition, filterItems, methodDistribution, subjectDistribution, synthesisMarkdown, tableCsv, tableMarkdown, tierDistribution, topicList, upset, upsetSvg, venn, vennSvg, yearDistribution, UNCLASSIFIED } from '../src/lib/synth-viz';
 import { FINAL_INPUT_TOKENS, FINAL_SCHEMA, TOPIC_SCHEMA, finalSections, GROUP_MAX, coverageOf, finalContent, fitFinalContent, groupByTopic, materialBlock, planSynthesis, runSynthesis, verifyClaims } from '../src/lib/synthesize';
@@ -490,7 +490,9 @@ async function footnoteTests() {
   const when = new Date('2026-01-15T12:00:00Z');
   const sha = async (d: ThesisDoc) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', buildThesisHwpx(d, when)))].map((b) => b.toString(16).padStart(2, '0')).join('');
   const base = sampleThesis as unknown as ThesisDoc;
-  eq(await sha({ ...base, docType: '학위논문' }), '3e5a78eaa58c7203b21e7295d4faec98d2b68651897096032219eb83c9e2a505', '각주 없는 학위논문 HWPX는 기존 출력과 동일');
+  // 학위논문 기준값: STEP 09-B에서 예시 원고(제목 3줄·부제목 2줄)의 겉표지가 쪽을 넘던 것을 빈 줄만 줄여 맞추면서 바뀜.
+  // 글자 줄·순서는 그대로임을 아래 '양식 유무' 비교와 표지 쪽 맞춤 검사에서 확인한다.
+  eq(await sha({ ...base, docType: '학위논문' }), '67486b3b646f967266251cef810e0948552853dc1cb28c5318743e74042454c4', '각주 없는 학위논문 HWPX 기준 출력 (표지 쪽 맞춤 반영)');
   eq(await sha({ ...base, docType: '학술지논문', journal: '시험용 학술지', affiliation: '시험용 소속' }), 'b39f54d5d395447bbc8f2562b34668bb97c3261ae6f7471f5091486bfd9582c7', '각주 없는 학술지논문 HWPX는 기존 출력과 동일');
 }
 
@@ -827,7 +829,8 @@ async function templateOutputTests() {
   ok(x1.section.includes('width="53858" height="73701"'), '쪽 설정을 고르지 않으면 기존 19×26cm 유지');
   eq((x1.section.match(/<hp:footNote /g) ?? []).length, 2, '각주 2개 유지');
   eq([(x1.section.match(/<hp:p /g) ?? []).length, (x1.section.match(/<\/hp:p>/g) ?? []).length].reduce((p, c) => p - c), 0, '문단 태그 짝이 맞음');
-  ok(x1.ps.map((p) => p.text).join('|') === thesisXml(doc).ps.map((p) => p.text).join('|'), '본문·표지·참고문헌 내용은 양식 유무와 무관하게 같음');
+  const textsOf = (ps: { text: string }[]) => ps.map((p) => p.text).filter(Boolean).join('|');
+  ok(textsOf(x1.ps) === textsOf(thesisXml(doc).ps), '본문·표지·참고문헌 글자 줄과 순서는 양식 유무와 무관하게 같음 (빈 줄 수만 지면에 맞춰 다를 수 있음)');
 
   // 2) 쪽 설정도 적용 (사용자가 고른 경우)
   const x2 = thesisXml(doc, toHwpxTemplate(a, { styles: true, page: true }));
@@ -878,13 +881,34 @@ async function coverFitTests() {
     return out;
   };
   const BODY = 260 - 35 - 30; // 190×260mm 규격: 위 30+머리말 5, 아래 15+꼬리말 15
+  const spacedName = [...(sampleThesis as unknown as ThesisDoc).student].join('     ');
   const base = { ...(sampleThesis as unknown as ThesisDoc), docType: '학위논문' as const };
   const long = { ...base, titleKo: '생성형 인공지능을 활용한 한중 문화콘텐츠 기반 모션그래픽 교육 프로그램의 설계와 효과에 관한 실증적 연구', subtitle: '중국 드라마 속 언어와 문화 요소를 중심으로 한 대학 중국어 교육 현장 적용과 학습자 인식 분석' };
   eq([long.titleKo.length >= 55, long.subtitle.length >= 45], [true, true], '(준비) 긴 제목·부제목');
 
-  const plain = pages(thesisXml(base), 1);
-  // 참고: 양식이 없을 때의 기존 출력은 바꾸지 않는다 (바이트 동일 유지). 추정치만 기록한다.
-  console.log(`        참고: 기존 출력(양식 없음) 겉표지 추정 ${plain[0].toFixed(1)}mm / 규격 ${BODY}mm`);
+  // 양식 없는 출력: 겉표지·속표지·심사청구서·인정서가 각각 한 쪽에 들어가야 함 (저자명이 다음 쪽으로 넘어가지 않게)
+  const titles = [
+    ['1줄 제목', '한중 문화콘텐츠 교육 연구', ''],
+    ['2줄 제목', '생성형 인공지능을 활용한 한중 문화콘텐츠 기반 모션그래픽 교육 연구', ''],
+    ['3줄 제목+2줄 부제목', long.titleKo, long.subtitle],
+    ['4줄 제목+부제목', long.titleKo + ' 및 대학 중국어 교육 현장의 학습자 인식에 관한 종합적 분석과 후속 과제', long.subtitle],
+  ] as const;
+  for (const [label, titleKo, subtitle] of titles)
+    for (const degree of ['석사', '박사'] as const) {
+      const doc = { ...base, titleKo, subtitle, degree };
+      const x = thesisXml(doc);
+      const p = pages(x, 1);
+      const lastFront = 4; // 겉표지·속표지·심사청구서·인정서
+      ok(p.slice(0, lastFront).every((h) => h <= BODY), `양식 없음 ${label}·${degree}: 표지·속표지·심사청구서·인정서 ${p.slice(0, lastFront).map((h) => h.toFixed(0)).join('/')}mm ≤ ${BODY}mm`);
+      const firstPages = x.section.split('pageBreak="1"');
+      ok(firstPages[0].includes(`<hp:t>${spacedName}</hp:t>`) && firstPages[1].includes(`<hp:t>${spacedName}</hp:t>`), `양식 없음 ${label}·${degree}: 겉표지·속표지마다 저자명이 같은 쪽에 있음`);
+    }
+  {
+    // 짧은 제목은 빈 줄을 줄이지 않음 (기존 배치 유지)
+    const short = thesisXml({ ...base, titleKo: '한중 문화콘텐츠 교육 연구', subtitle: '' });
+    const cover = short.ps.slice(0, short.ps.findIndex((pp, i) => i > 0 && pp.pageBreak));
+    eq(cover.filter((pp) => !pp.text).length, 17, '짧은 제목: 겉표지 빈 줄 17개(원래 배치) 그대로');
+  }
   for (const [label, doc] of [['예시 제목', base], ['긴 제목·부제목', long]] as const) {
     const p = pages(thesisXml(doc, tpl), 1.1);
     ok(p[0] <= BODY - 8 && p[1] <= BODY - 8, `양식 적용 ${label}: 겉표지 ${p[0].toFixed(1)}mm·속표지 ${p[1].toFixed(1)}mm가 ${BODY}mm 안에 한 줄 이상 여유`);
@@ -897,7 +921,7 @@ async function coverFitTests() {
   eq([gapParas.length, gapParas.every((m) => m[1] === '<hp:t/>')], [34, true], '겉표지·속표지의 빈 줄 34개만 8pt로 (글자가 있는 줄은 그대로)');
   ok(x.section.includes(`<hp:t>${long.titleKo}</hp:t>`) && x.section.includes(`<hp:t>-${long.subtitle}-</hp:t>`), '제목·부제목 그대로');
   eq((x.section.match(new RegExp(`charPrIDRef="${gapId}"`, 'g')) ?? []).length, 34, '심사청구서·인정서·본문·참고문헌의 줄에는 적용하지 않음');
-  eq(thesisXml(long, tpl).ps.map((p) => p.text), thesisXml(long).ps.map((p) => p.text), '쪽 순서와 내용은 양식 유무와 같음');
+  eq(thesisXml(long, tpl).ps.map((p) => p.text).filter(Boolean), thesisXml(long).ps.map((p) => p.text).filter(Boolean), '쪽 순서와 글자 내용은 양식 유무와 같음 (빈 줄 수만 다를 수 있음)');
 
   const j = thesisXml({ ...long, docType: '학술지논문' }, tpl);
   const count = (h: string) => (h.match(/<hh:charPr /g) ?? []).length;
@@ -2614,6 +2638,16 @@ async function hwpxFigureTests() {
   const tblW = Number(/<hp:sz width="(\d+)"/.exec(tbl)?.[1]);
   ok(!!tbl && (tbl.match(/<hp:tc /g) ?? []).length === 6 && (tbl.match(/<hp:cellAddr /g) ?? []).length === 6 && cellW.slice(0, 3).reduce((a, b) => a + b, 0) === tblW && tblW === Math.round((140 * 7200) / 25.4), '표: 행·열 수 · 칸 주소 · 칸 너비 합 = 본문 폭(140mm)');
   ok(/header="1"[^>]*borderFillIDRef="3"/.test(tbl) && tbl.includes('repeatHeader="1"') && tbl.includes('<hp:t>a|b &lt;&amp;&gt;</hp:t>') && tbl.includes('<hp:t>이미지</hp:t>') && tbl.includes('<hp:t>영상 (명시)</hp:t>'), '표: 머리 행 반복 · 특수문자 이스케이프 · 칸 안 줄바꿈은 문단');
+  ok(tbl.includes('pageBreak="TABLE"') && /<hp:tbl [\s\S]*?<hp:pos treatAsChar="0"[^>]*flowWithText="1"/.test(tbl), '표: 쪽 경계에서 셀 안까지 나눔(TABLE) · 글자처럼 취급 안 함 → 쪽보다 긴 행도 다음 쪽으로 이어짐');
+  {
+    const wide = [['#', '연구 (제목 · 연도 · 주제)', '연구 목적', '연구 방법', '연구 대상', '주요 결과', '한계'], ['1', '아주 긴 논문 제목이 들어가는 칸입니다 두 줄 세 줄로 이어질 수 있습니다\n2021 · 이미지', '가'.repeat(200), '설문', '중학생 120명', '나'.repeat(300), '표본이 작다']];
+    const W = Math.round((140 * 7200) / 25.4);
+    const ws = colWidths(wide, W);
+    ok(ws.reduce((a, b) => a + b, 0) === W && ws[0] < 4000 && ws[3] < ws[2] && ws[5] > ws[2] && ws.every((w) => w >= 2600), `비교표 칸 너비: 합 = 본문 폭 · 번호·짧은 열 좁게 · 긴 글 열 넓게 (${ws.map((w) => Math.round((w * 25.4) / 7200)).join('/')}mm)`);
+    const compact = compactCompareRows([['#', '제목', '연도', '주제', '연구 목적'], ['1', '제목 A', '2021', '이미지, 영상', '목적 A'], ['2', '제목 B', '-', '미분류', '목적 B']]);
+    eq(compact, [['#', '연구 (제목 · 연도 · 주제)', '연구 목적'], ['1', '제목 A\n2021 · 이미지, 영상', '목적 A'], ['2', '제목 B\n연도 없음 · 미분류', '목적 B']], 'HWPX 비교표: 제목·연도·주제를 한 열로 (글자 누락 없음, 9열 → 7열)');
+    eq(compactCompareRows([['a', 'b'], ['1', '2']]), [['a', 'b'], ['1', '2']], '비교표가 아니면 그대로');
+  }
   ok(/<hh:borderFills itemCnt="3">/.test(header) && /<hh:borderFill id="3"[^>]*>[\s\S]*?<hh:leftBorder type="SOLID"/.test(header), '표 테두리 모양을 header에 추가 (표가 있을 때만)');
   // 그림 구조
   const pic = sec.match(/<hp:pic [\s\S]*?<\/hp:pic>/)?.[0] ?? '';

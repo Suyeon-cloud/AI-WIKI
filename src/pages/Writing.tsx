@@ -24,7 +24,7 @@ import { useConnections } from '../components/Sidebar';
 import { HwpxTemplateCheck } from '../components/HwpxTemplateCheck';
 import { ChapterRecsCard, FiguresCard, SynthesisLinkCard, useInsertAtCursor, useSynthesisLink } from '../components/WritingLink';
 import { figureRefsBlock, synthesisWritingBlock } from '../lib/writing-link';
-import { captionChapters, figureNumbers, figureSource, pngSize, resolveRefs, tableRowsOf } from '../lib/figures';
+import { captionChapters, compactCompareRows, figureNumbers, figureSource, pngSize, resolveRefs, tableRowsOf } from '../lib/figures';
 import { svgToPng } from '../components/SynthesisVisuals';
 
 /** 스킬 파일의 frontmatter를 뺀 본문 = AI 집필 시스템 지침 */
@@ -297,7 +297,7 @@ ${others ? `[이미 쓴 다른 장 (앞부분)]\n${others}\n` : ''}
         continue;
       }
       const base = { kind: f.kind, label: n.label, caption: f.caption, chapter, source: figureSource(f) };
-      if (f.format === 'markdown') figures.push({ ...base, rows: tableRowsOf(f.content) });
+      if (f.format === 'markdown') figures.push({ ...base, rows: compactCompareRows(tableRowsOf(f.content)) });
       else {
         try {
           const data = new Uint8Array(await (await svgToPng(f.content, 2)).arrayBuffer());

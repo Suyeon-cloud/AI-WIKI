@@ -193,6 +193,13 @@ export function tableRowsOf(md: string): string[][] {
   return rows;
 }
 
+/** 선행연구 비교표(9열)를 HWPX용으로: 제목·연도·주제를 '연구' 한 열로 합쳐 7열로 (글은 빠짐없이 줄바꿈으로 보존) */
+export function compactCompareRows(rows: string[][]): string[][] {
+  const h = rows[0] ?? [];
+  if (h[0] !== '#' || h[1] !== '제목' || h[2] !== '연도' || h[3] !== '주제') return rows;
+  return rows.map((r, i) => (i === 0 ? ['#', '연구 (제목 · 연도 · 주제)', ...r.slice(4)] : [r[0], [r[1], [r[2] && r[2] !== '-' ? r[2] : '연도 없음', r[3]].filter(Boolean).join(' · ')].join('\n'), ...r.slice(4)]));
+}
+
 /** PNG 머리(IHDR)의 픽셀 크기 — PNG가 아니면 null */
 export function pngSize(b: Uint8Array): { width: number; height: number } | null {
   const sig = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
