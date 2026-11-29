@@ -68,6 +68,37 @@ export function searchQuery(m: Material): { title: string; year?: number } {
   return { title: (m.bib?.title || m.title).replace(/\s+/g, ' ').trim(), ...(Number.isInteger(y) && y > 1800 ? { year: y } : {}) };
 }
 
+/* 저자 비교: 이름 일부·짧은 성이 다른 사람과 맞지 않게 (성은 낱말 단위로 같아야 하고, 이름이 있으면 이름 또는 머리글자도 맞아야 함) */
+type PersonKey = { cjk: string } | { surname: string; given: string[] };
+const CJK = /^[\p{Script=Hangul}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]+$/u;
+const tokens = (s: string) => s.toLowerCase().normalize('NFKC').split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+function personKey(a: string): PersonKey | null {
+  const compact = norm(a);
+  if (!compact) return null;
+  if (CJK.test(compact)) return compact.length >= 2 ? { cjk: compact } : null;
+  if (a.includes(',')) {
+    const [last, ...rest] = a.split(',');
+    const surname = tokens(last).join('');
+    return surname ? { surname, given: tokens(rest.join(' ')) } : null;
+  }
+  const ts = tokens(a);
+  return ts.length ? { surname: ts[ts.length - 1], given: ts.slice(0, -1) } : null;
+}
+function samePerson(p: PersonKey, candidate: string): boolean {
+  if ('cjk' in p) return norm(candidate) === p.cjk;
+  const ts = tokens(candidate);
+  const i = ts.indexOf(p.surname);
+  if (i < 0) return false;
+  if (!p.given.length) return true;
+  const rest = ts.filter((_, k) => k !== i);
+  if (!rest.length) return true; // 후보에 성만 있으면 성으로 판단
+  const given = p.given.join('');
+  if (rest.join('') === given || rest.some((t) => t === given)) return true;
+  // 머리글자: 'J. Smith' ↔ 'Smith, John' / 'Smith, J.' ↔ 'John Smith'
+  const initials = (xs: string[]) => xs.map((t) => t[0]).join('');
+  return rest.every((t) => t.length === 1) ? initials(p.given) === rest.join('') : p.given.every((t) => t.length === 1) && initials(rest) === p.given.join('');
+}
+
 export function matchCandidates(m: Material, cands: OaCandidate[]): CandidateMatch {
   const q = searchQuery(m);
   const scored = cands.map((c) => ({ c, sim: titleSimilarity(q.title, c.title) })).sort((a, b) => b.sim - a.sim);
@@ -77,14 +108,11 @@ export function matchCandidates(m: Material, cands: OaCandidate[]): CandidateMat
     return shown.length
       ? { result: 'mismatch', reason: '제목이 비슷한 후보는 있지만 같은 논문으로 보기 어렵습니다.', shown }
       : { result: 'none', reason: 'OpenAlex에서 제목이 맞는 후보를 찾지 못했습니다.', shown };
-  const surnames = bibAuthors(m.bib)
-    .map((a) => a.split(/[,\s]+/).map(norm).filter((p) => p.length >= 2))
-    .filter((p) => p.length);
-  if (!q.year && !surnames.length) return { result: 'insufficient', reason: '자료에 저자·발행연도가 없어 제목만으로는 같은 논문인지 확정할 수 없습니다.', shown: close.slice(0, 5) };
+  const people = bibAuthors(m.bib).map(personKey).filter((p): p is PersonKey => !!p);
+  if (!q.year && !people.length) return { result: 'insufficient', reason: '자료에 저자·발행연도가 없어 제목만으로는 같은 논문인지 확정할 수 없습니다.', shown: close.slice(0, 5) };
   const check = (c: OaCandidate) => {
     const yearOk = q.year && c.year ? c.year === q.year : null;
-    const names = c.authors.map(norm);
-    const authorOk = surnames.length && names.length ? surnames.some((parts) => parts.some((p) => names.some((n) => n.includes(p)))) : null;
+    const authorOk = people.length && c.authors.length ? people.some((p) => c.authors.some((a) => samePerson(p, a))) : null;
     return { yearOk, authorOk };
   };
   const confirmed = close.filter((c) => {

@@ -106,11 +106,13 @@ export function titleCoverage(title: string, pages: string[]): number {
 /** 저자(성·이름 일부)·발행연도가 PDF 1~2쪽에 있는지. 자료에 정보가 없으면 확인하지 않음 */
 export function authorYearCheck(m: Material, pages: string[]): { ok: boolean; checked: string; missing: string } {
   const text = norm(pages.slice(0, 2).join(' '));
+  // 성(한글·한자 이름은 전체 이름)으로 확인 — 이름(given name)만 같은 다른 사람과 맞지 않게
   const names = bibAuthors(m.bib)
-    .map((a) => a.split(/[,\s]+/).filter((x) => x.length >= 2))
-    .filter((parts) => parts.length);
+    .map((a) => (a.includes(',') ? a.split(',')[0] : /^[\p{Script=Hangul}\p{Script=Han}\s]+$/u.test(a) ? a : a.trim().split(/\s+/).pop() ?? ''))
+    .map((s) => norm(s))
+    .filter((s) => s.length >= 2);
   const year = (m.bib?.year ?? '').match(/\d{4}/)?.[0];
-  const authorOk = !names.length || names.some((parts) => parts.some((p) => text.includes(norm(p))));
+  const authorOk = !names.length || names.some((s) => text.includes(s));
   const yearOk = !year || text.includes(year);
   const checked = [names.length && '저자', year && '발행연도'].filter(Boolean).join('·');
   const missing = [!authorOk && '저자', !yearOk && '발행연도'].filter(Boolean).join('·');

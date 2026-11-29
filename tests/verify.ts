@@ -1870,6 +1870,8 @@ async function fulltextTests() {
   eq(verifyPdfIdentity(ay, '10.1000/ay', ['Author Year Check Paper Title\nMinji Kim\nJournal 2024']).match, 'title', 'DOI 없는 PDF: 제목·저자·연도 모두 맞으면 일치');
   const noAuthor = verifyPdfIdentity(ay, '10.1000/ay', ['Author Year Check Paper Title\nJ. Park\nJournal 2019']);
   ok(noAuthor.match === 'review' && /저자·발행연도/.test(noAuthor.reason), '제목만 맞고 저자·연도가 다르면 확인 필요');
+  const givenOnly = verifyPdfIdentity(ay, '10.1000/ay', ['Author Year Check Paper Title\nMinji Lee\nJournal 2024']);
+  ok(givenOnly.match === 'review' && /저자/.test(givenOnly.reason), 'PDF 1~2쪽에 이름(given name)만 같은 다른 저자 → 확인 필요 (성으로 확인)');
   eq(PDF_STATUS_LABEL.not_found, 'OpenAlex에서 원문 미확인', 'OpenAlex 404·미확인 표시');
   }
   {
@@ -1886,6 +1888,18 @@ async function fulltextTests() {
   const multi = matchCandidates(withMeta, [cand('W1', T, 2024, ['Minji Kim']), cand('W2', T, 2024, ['Kim Minji', 'Other'])]);
   ok(multi.result === 'multiple' && multi.shown.length === 2 && !multi.pick, '같은 제목·연도·저자가 여러 건 → 연구자 확인 (자동 처리 안 함)');
   eq(matchCandidates(mk('t2', T), [cand('W1', T, 2024)]).result, 'insufficient', '자료에 저자·연도가 없으면 정보 부족 → 연구자 확인');
+  {
+    // 같은 제목·연도 후보의 저자별 재검증 (이름 일부·짧은 성이 다른 사람과 맞아 잘못 자동 확보되지 않게)
+    const smith = mk('t3', T, { year: '2024', author: 'Smith, John', authors: ['Smith, John'] });
+    eq(matchCandidates(smith, [cand('W1', T, 2024, ['John Lee'])]).result, 'mismatch', '같은 제목·연도라도 이름(given name)만 같은 다른 저자는 불일치');
+    const two = matchCandidates(smith, [cand('W1', T, 2024, ['John Lee']), cand('W2', T, 2024, ['J. Smith'])]);
+    ok(two.result === 'clear' && two.pick!.openalexId === 'W2', '같은 제목·연도 후보 둘 중 저자(성+이름 머리글자)가 맞는 하나만');
+    eq(matchCandidates(mk('t4', T, { year: '2024', author: 'Li, Wei', authors: ['Li, Wei'] }), [cand('W1', T, 2024, ['William Brown'])]).result, 'mismatch', '짧은 성(Li)이 다른 이름(William) 속 글자와 맞지 않음');
+    eq(matchCandidates(withMeta, [cand('W1', T, 2024, ['Kim Soyeon'])]).result, 'mismatch', '성은 같고 이름이 다르면 불일치');
+    eq(matchCandidates(withMeta, [cand('W1', T, 2024, ['Min-ji Kim'])]).result, 'clear', '이름 표기(하이픈)가 달라도 같은 사람');
+    const ko = mk('t5', T, { year: '2024', author: '홍길동', authors: ['홍길동'] });
+    ok(matchCandidates(ko, [cand('W1', T, 2024, ['홍길동'])]).result === 'clear' && matchCandidates(ko, [cand('W1', T, 2024, ['홍길순'])]).result === 'mismatch', '한글 이름은 전체 이름으로 비교');
+  }
   eq(matchCandidates(withMeta, [cand('W1', T, 2020, ['Somebody Else'])]).result, 'mismatch', '제목만 같고 연도·저자가 다르면 불일치');
   eq(matchCandidates(withMeta, [cand('W1', 'AI Media Curation for Japanese Language Education', 2024, ['Minji Kim'])]).result, 'mismatch', '비슷하지만 다른 제목은 불일치');
   eq(matchCandidates(withMeta, [cand('W1', 'Completely Unrelated Chemistry Study', 2024)]).result, 'none', '후보 없음');
