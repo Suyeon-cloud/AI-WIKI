@@ -801,7 +801,7 @@ export function Analysis() {
 
       {tab === 'synth' && <SynthesisPanel key={project.id} project={project} materials={materials} picked={picked} unsavedView={brief.view !== project.defaultView} />}
 
-      {tab === 'history' && <OutputList kinds={['전체 분석', '개별 분석']} title="분석 기록 (AI 결과물)" />}
+      {tab === 'history' && <OutputList kinds={['전체 분석', '개별 분석', '종합 분석']} title="분석 기록 (AI 결과물)" />}
       {pending && (
         <CostConfirm
           title={pending.title}

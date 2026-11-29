@@ -46,6 +46,7 @@ import type { Analysis, AppState, Bib, CompareCard, Material, Project, Synthesis
 import { claimSupport, effectiveResult, emptyResult, newSynthesisDoc, normClaim, normCompare, normSynthesisDoc, orphanPaths, rehomeSyntheses, revertClaimEdit, setClaimEdit, synthesisCriteria, synthesisPath, synthesisState, trashProjectSyntheses } from '../src/lib/synthesis';
 import { createSynthesisStore, SynthesisConflictError } from '../src/lib/synthesis-store';
 import { effectiveCompare, parseCompareBatch, planCompare, runCompare, setCompareEdit } from '../src/lib/compare';
+import { barSvg, checkPartition, filterItems, methodDistribution, subjectDistribution, synthesisMarkdown, tableCsv, tableMarkdown, tierDistribution, topicList, upset, upsetSvg, venn, vennSvg, yearDistribution, UNCLASSIFIED } from '../src/lib/synth-viz';
 import { FINAL_INPUT_TOKENS, GROUP_MAX, coverageOf, finalContent, fitFinalContent, groupByTopic, materialBlock, planSynthesis, runSynthesis, verifyClaims } from '../src/lib/synthesize';
 import obsidianNote from './fixtures/obsidian-real-note.md';
 import v1Storage from './fixtures/v1-storage.json';
@@ -2312,6 +2313,89 @@ async function fulltextTests() {
 
 }
 
+/* ───────── 17-24. 종합 분석 비교표·그림 (분석 당시 기준) ───────── */
+function synthVizTests() {
+  section('17-24. 비교표·벤다이어그램·UpSet·분포: 당시 기준 · 배타 집계 · 정보 부족 · 연구자 수정본 · 내보내기');
+  const P = normalizeProject({ id: 'PV', name: '시각화', topic: 'AI 큐레이션', keywords: ['AI'], defaultView: '가'.repeat(4100), triageTopics: ['이미지', '영상', '음악', '텍스트'], createdAt: '2026-01-01T00:00:00.000Z' })!;
+  const tri = (topics: string[], fin?: string[]) => ({ ai: { tier: '핵심', score: 80, topics, reason: 'r', basis: 'abstract', key: 'k', viewHash: 'v', at: '2026-11-20T00:00:00Z' }, ...(fin ? { final: { tier: '보조', topics: fin, selected: true, at: '2026-11-21T00:00:00Z' } } : {}) });
+  const field = (text: string, basis = 'stated') => ({ text, from: 'ai', basis, evidence: [{ materialId: 'x', quote: text.slice(0, 10), match: 'exact', support: 'supports', source: 'abstract' }] });
+  const card = (f: Record<string, unknown>, edits?: Record<string, unknown>) => ({ fields: f, key: 'k', viewHash: 'v', at: '2026-11-22T00:00:00Z', ...(edits ? { edits } : {}) });
+  const vm = (id: string, year: string | null, extra: Record<string, unknown>) =>
+    normalizeMaterial({ id, title: `시각화 자료 ${id}`, sourceType: 'PDF', createdAt: '2026-11-01T00:00:00.000Z', projectId: 'PV', abstract: `본 연구는 ${id}의 효과를 분석하였다. 학습자 몰입이 높아졌다는 결과를 보고하였다.`, ...(year ? { bib: { author: '홍길동', year, publisher: '학회' } } : {}), ...extra })!;
+  const ms = [
+    vm('v1', '2021', { triage: tri(['이미지', '영상']), compare: card({ method: { ...field('설문 조사와 회귀 분석'), evidence: [{ materialId: 'v1', quote: '설문 조사', match: 'exact', support: 'supports', source: 'abstract' }] }, subjects: field('중학생 120명') }) }),
+    vm('v2', '2023', { triage: tri(['영상'], ['이미지', '영상', '음악']), compare: card({ method: field('면담과 설문을 함께 사용') }, { method: { text: '연구자 수정: 사례 연구', at: '2026-11-23T00:00:00Z' } }) }),
+    vm('v3', '2023a', { triage: tri(['이미지']), compare: card({ method: field('체계적 문헌고찰'), subjects: field('국내 학술지 논문 40편') }) }),
+    vm('v4', null, { triage: tri(['텍스트']), compare: card({ method: field('알 수 없는 절차') }) }),
+    vm('v5', '2020', { triage: tri([]) }),
+    vm('v6', '2021', {}),
+  ];
+  const doc = newSynthesisDoc(P, ms, 'claude-haiku-5-5', 'vizA', new Date('2026-11-29T00:00:00Z'));
+  const snap = doc.snapshot!;
+  const it = (id: string) => snap.items.find((x) => x.id === id)!;
+  ok(snap.items.length === 6 && it('v2').fields.method?.text === '연구자 수정: 사례 연구' && it('v2').fields.method?.basis === 'researcher', '당시 기준: 연구자 수정본 우선 (AI 원본 대신)');
+  ok(it('v2').topics.join() === '이미지,영상,음악' && it('v2').by === '연구자' && it('v2').tier === '보조', '당시 분류: 연구자 판단 우선 · 여러 주제 유지');
+  ok(it('v3').year === '2023' && it('v4').year === undefined && !it('v4').fields.subjects && !it('v5').fields.method, '연도는 확인된 4자리만 · 빈 칸은 정보 부족(값을 만들지 않음)');
+  const round = normSynthesisDoc(JSON.parse(JSON.stringify({ ...doc, snapshot: { ...snap, items: [...snap.items, snap.items[0], { ...snap.items[0], id: 'outsider' }] } })))!;
+  ok(round.snapshot!.items.length === 6 && !round.snapshot!.items.some((x) => x.id === 'outsider'), '저장·복원: 중복·대상 밖 자료 제거');
+  const legacy = normSynthesisDoc(JSON.parse(JSON.stringify({ ...doc, snapshot: undefined })))!;
+  ok(legacy.snapshot === undefined && synthesisMarkdown({ title: '옛 결과', doc: legacy }).includes('분석 당시 자료 기준이 없어'), '08-C 이전 결과: 현재 자료로 대신 그리지 않음');
+
+  // 교집합 (배타 영역)
+  const all = snap.items.map((x) => x.id);
+  const v2 = venn(snap, ['이미지', '영상']);
+  const reg = (v: { regions: { topics: string[]; ids: string[] }[] }, ts: string) => v.regions.find((r) => r.topics.join() === ts)!.ids.join();
+  ok(reg(v2, '이미지') === 'v3' && reg(v2, '영상') === '' && reg(v2, '이미지,영상') === 'v1,v2' && v2.outside.join() === 'v4' && v2.unclassified.join() === 'v5,v6', '벤다이어그램 2개: 배타 영역 · 선택 주제 밖 · 미분류(주제 없음·분류 없음)');
+  const p2 = checkPartition([...v2.regions.map((r) => r.ids), v2.outside, v2.unclassified], all);
+  ok(p2.missing.length === 0 && p2.duplicated.length === 0, '벤다이어그램: 누락·중복 없음 (합계 = 대상 수)');
+  const v3 = venn(snap, ['이미지', '영상', '음악']);
+  ok(reg(v3, '이미지,영상,음악') === 'v2' && reg(v3, '이미지,영상') === 'v1' && v3.regions.length === 7, '벤다이어그램 3개: 세 주제 교집합 분리');
+  const u = upset(snap);
+  ok(u.topics.map((t) => `${t.topic}${t.count}`).join() === '이미지3,영상2,음악1,텍스트1' && u.combos.reduce((a, c) => a + c.ids.length, 0) + u.unclassified.length === 6, 'UpSet: 주제별 크기 · 조합 막대 합 + 미분류 = 대상 수');
+  ok(checkPartition([...u.combos.map((c) => c.ids), u.unclassified], all).duplicated.length === 0 && u.combos.every((c) => c.ids.length >= 1), 'UpSet: 한 자료는 한 조합에만');
+  ok(topicList({ ...snap, topics: [] }).length === 4, '목록에 없는 주제(연구자 판단)도 포함');
+
+  // 분포
+  const yd = yearDistribution(snap);
+  ok(yd.buckets.map((b) => `${b.label}:${b.ids.length}`).join() === '2020:1,2021:2,2022:0,2023:2,연도 정보 없음:1', '연도별: 빈 해는 0 · 연도 없음 따로');
+  const md = methodDistribution(snap);
+  const mb = (l: string) => md.buckets.find((b) => b.label === l)!.ids.join();
+  ok(mb('양적 연구') === 'v1' && mb('질적 연구') === 'v2' && mb('문헌·메타분석') === 'v3' && mb('기타 (규칙 밖)') === 'v4' && mb('정보 부족') === 'v5,v6', '연구 방법: 연구자 수정본 기준 낱말 규칙 · 규칙 밖·정보 부족 따로');
+  ok(methodDistribution({ ...snap, items: [{ ...it('v1'), fields: { method: { text: '설문과 심층 면담', basis: 'stated', evidence: [] } } }] }).buckets.find((b) => b.label === '혼합 연구')!.ids.length === 1, '양적·질적 낱말이 함께 있으면 혼합 (한 범주에만)');
+  const sd = subjectDistribution(snap);
+  ok(sd.buckets.find((b) => b.label === '중등')!.ids.join() === 'v1' && sd.buckets.find((b) => b.label === '문헌·콘텐츠')!.ids.join() === 'v3' && sd.buckets.find((b) => b.label === '정보 부족')!.ids.length === 4, '연구 대상: 낱말 규칙 · 정보 부족 따로');
+  ok([yd, md, sd, tierDistribution(snap)].every((d) => { const c = checkPartition(d.buckets.map((b) => b.ids), all); return !c.missing.length && !c.duplicated.length; }), '모든 분포: 누락·중복 없음');
+
+  // 이전 기준: 지금 자료가 바뀌어도 그 결과의 그림은 당시 값
+  const changed = ms.map((m) => (m.id === 'v3' ? { ...m, triage: { ...m.triage!, final: { tier: '핵심' as const, topics: ['텍스트'], selected: true, at: '2026-11-30T00:00:00Z' } } } : m));
+  ok(synthesisState(doc, synthesisCriteria(P, changed, doc.model)).state === 'stale' && reg(venn(doc.snapshot!, ['이미지', '영상']), '이미지') === 'v3', '이전 기준 결과는 당시 분류로 그림 (현재 데이터와 섞지 않음)');
+
+  // 필터·검색
+  ok(filterItems(snap, { q: '사례' }).map((x) => x.id).join() === 'v2' && filterItems(snap, { topic: UNCLASSIFIED }).map((x) => x.id).join() === 'v5,v6' && filterItems(snap, { only: 'researcher' }).length === 1 && filterItems(snap, { only: 'missing' }).length === 6 && filterItems(snap, { tier: '보조' }).length === 1, '비교표 검색·주제·분류·정보 부족·연구자 수정 필터');
+
+  // 내보내기
+  const info = { title: '종합 분석 (6편)', doc, staleParts: ['분류·주제'] };
+  const weird = { ...it('v1'), title: '=HYPERLINK("x"),쉼표', fields: { ...it('v1').fields, results: { text: '줄1\n줄2 "인용"', basis: 'stated' as const, evidence: [] } } };
+  const csv = tableCsv(info, [weird, it('v5')], '검색 “x”');
+  ok(csv.startsWith('﻿# 출처: AI-WIKI 종합 분석') && csv.includes('분석 대상: 6편') && csv.includes('주의: 현재 자료와 기준이 다름 (분류·주제 변경)') && csv.includes('표시 자료: 2편 (검색 “x”)'), 'CSV: BOM(엑셀 한글) · 출처·대상·기준·필터');
+  ok(csv.includes(`"'=HYPERLINK(""x""),쉼표"`) && csv.includes('"줄1\n줄2 ""인용"""') && csv.includes('(정보 부족)') && csv.includes('방법:명시'), 'CSV: 수식 실행 방지 · 따옴표·쉼표·줄바꿈 처리 · 정보 부족 표시');
+  const mdt = tableMarkdown(info, [{ ...it('v2'), title: 'a|b' }]);
+  ok(mdt.includes('a\\|b') && mdt.includes('연구자 수정: 사례 연구 *(연구자 수정)*') && mdt.includes('> 분석 대상: 6편'), 'Markdown 표: 구분자 이스케이프 · 근거 성격 · 출처');
+  const svgText = (x: string) => [...x.matchAll(/>([^<]*)<\/text>/g)].map((m) => m[1]).join(' '); // 줄바꿈된 캡션을 이어 읽기
+  const svg = vennSvg(venn({ ...snap, items: snap.items.map((x) => (x.id === 'v1' ? { ...x, topics: ['<이미지>', '영상'] } : x)) }, ['<이미지>', '영상']), info);
+  ok(svg.startsWith('<svg xmlns="http://www.w3.org/2000/svg"') && svg.includes('&lt;이미지&gt;') && !svg.includes('<이미지>') && svg.includes('Noto Sans KR') && svgText(svg).includes('분석 대상: 6편') && svgText(svg).includes('원 크기는 자료 수에 비례하지 않음'), 'SVG: 한글 글꼴 · 특수문자 이스케이프 · 출처·대상·집계 기준 포함');
+  ok(upsetSvg(u, info).includes('= 6편') && barSvg(yd, info).includes('연도 정보 없음') && barSvg(md, info).includes('AI 판단 아님'), 'UpSet·막대 그림: 합계 검산과 기준 문구');
+
+  // 종합 결과 Markdown (연구자 수정 반영 · 숨김 제외)
+  const withResult = { ...doc, result: { ...doc.result, commonalities: [{ id: 'k1', text: 'AI 원문', kind: 'supported' as const, basis: 'papers' as const, evidence: [{ materialId: 'v1', quote: '설문 조사', match: 'exact' as const, support: 'supports' as const, source: 'abstract' as const }] }, { id: 'k2', text: '숨길 것', kind: 'inference' as const, evidence: [] }] } };
+  const edited = setClaimEdit(setClaimEdit(withResult, 'k1', { text: '연구자 수정 주장' }), 'k2', { hidden: true });
+  const smd = synthesisMarkdown({ title: '종합', doc: edited });
+  ok(smd.includes('연구자 수정 주장') && !smd.includes('AI 원문') && !smd.includes('숨길 것') && smd.includes('근거: 시각화 자료 v1 [초록] — 문구 일치 · 주장 뒷받침: “설문 조사”') && smd.includes('## 선행연구 비교표') && smd.includes('## 내 연구의 차별성'), '종합 Markdown: 수정본 반영 · 숨김 제외 · 근거·출처 · 비교표 포함');
+  const dupDoc = { ...doc, result: { ...doc.result, overview: [{ id: 'o1', text: '개요', kind: 'supported' as const, evidence: [{ materialId: 'v1', quote: '설문 조사', section: '초록', match: 'exact' as const, support: 'supports' as const, source: 'abstract' as const }, { materialId: 'v1', match: 'unchecked' as const, support: 'supports' as const }] }] } };
+  const dmd = synthesisMarkdown({ title: '중복', doc: dupDoc });
+  ok(dmd.includes('시각화 자료 v1 [초록] — 문구 일치') && !dmd.includes('초록 · 초록') && (dmd.match(/근거: 시각화 자료 v1/g) ?? []).length === 1, '근거 표시: 출처와 같은 절 이름 생략 · 같은 자료의 인용 없는 근거 중복 제거');
+}
+
 (async () => {
   await storageTests();
   await backupTests();
@@ -2330,6 +2414,7 @@ async function fulltextTests() {
   bibSearchTests();
   await youtubeTests();
   await fulltextTests();
+  synthVizTests();
   console.log(`\n${failed ? '실패' : '모두 통과'}: ${passed}건 통과, ${failed}건 실패`);
   process.exit(failed ? 1 : 0);
 })().catch((e) => {

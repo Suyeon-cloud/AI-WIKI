@@ -12,6 +12,7 @@ import {
   EVIDENCE_SUPPORTS,
   SYNTH_SECTIONS,
   SYNTH_STATUSES,
+  TRIAGE_TIERS,
   type AppState,
   type Claim,
   type ClaimEdit,
@@ -25,6 +26,8 @@ import {
   type SynthesisMeta,
   type SynthesisResult,
   type SynthesisTrash,
+  type SynthSnapItem,
+  type SynthSnapshot,
 } from '../types';
 import { textHash } from './fulltext';
 import { withEdits } from './analysis-edits';
@@ -160,7 +163,72 @@ export function normSynthesisDoc(x: unknown): SynthesisDoc | undefined {
     result: normResult(x.result, allowed),
     edits,
     ...(usage ? { usage } : {}),
+    ...(normSnapshot(x.snapshot, allowed) ? { snapshot: normSnapshot(x.snapshot, allowed)! } : {}),
   };
+}
+
+/* ───────── 분석 당시 기준 (시각화·비교표용) ───────── */
+
+/** 분석 당시 자료 기준을 고정: 서지 연도·분류(연구자 판단 우선)·비교 카드(연구자 수정본 우선)·근거 */
+export function snapshotOf(p: Project, targets: Material[], now = new Date()): SynthSnapshot {
+  return {
+    at: now.toISOString(),
+    topics: (p.triageTopics ?? []).slice(0, 50),
+    items: targets.map((m) => {
+      const tri = effectiveTriage(m);
+      const card = m.compare;
+      const fields: SynthSnapItem['fields'] = {};
+      for (const f of COMPARE_FIELDS) {
+        const e = card?.edits?.[f];
+        const v = card?.fields[f];
+        if (e?.text.trim()) fields[f] = { text: e.text.trim(), basis: 'researcher', evidence: v?.evidence ?? [] };
+        else if (v?.text.trim()) fields[f] = { text: v.text.trim(), basis: v.basis, evidence: v.evidence };
+      }
+      const year = /^\d{4}/.exec(m.bib?.year ?? '')?.[0];
+      const authors = m.bib?.authors?.length ? m.bib.authors.join('; ') : m.bib?.author?.trim() || undefined;
+      return {
+        id: m.id,
+        title: m.bib?.title?.trim() || m.title,
+        ...(year ? { year } : {}),
+        ...(authors ? { authors } : {}),
+        ...(tri ? { tier: tri.tier, by: tri.by } : {}),
+        topics: [...new Set(tri?.topics ?? [])],
+        fields,
+        source: m.fulltext ? 'fulltext' : m.abstract && m.abstract.trim().length >= 60 ? 'abstract' : 'none',
+      };
+    }),
+  };
+}
+
+const SNAP_BASIS = ['stated', 'summary', 'inferred', 'researcher'] as const;
+export function normSnapshot(x: unknown, allowed: Set<string>): SynthSnapshot | undefined {
+  if (!isObj(x) || !iso(x.at) || !Array.isArray(x.items)) return undefined;
+  const seen = new Set<string>();
+  const items: SynthSnapItem[] = [];
+  for (const it of x.items) {
+    if (!isObj(it) || typeof it.id !== 'string' || !allowed.has(it.id) || seen.has(it.id)) continue; // 대상 밖·중복 제거
+    seen.add(it.id);
+    const fields: SynthSnapItem['fields'] = {};
+    const fx = isObj(it.fields) ? it.fields : {};
+    for (const f of COMPARE_FIELDS) {
+      const v = fx[f];
+      if (!isObj(v) || !str(v.text, 2000)) continue;
+      fields[f] = { text: str(v.text, 2000)!, basis: oneOf(SNAP_BASIS, v.basis, 'inferred'), evidence: Array.isArray(v.evidence) ? evidenceList(v.evidence, allowed) : [] };
+    }
+    const year = typeof it.year === 'string' && /^\d{4}$/.test(it.year) ? it.year : undefined;
+    items.push({
+      id: it.id,
+      title: str(it.title, 500) ?? it.id,
+      ...(year ? { year } : {}),
+      ...(str(it.authors, 500) ? { authors: str(it.authors, 500) } : {}),
+      ...(TRIAGE_TIERS.includes(it.tier as never) ? { tier: it.tier as SynthSnapItem['tier'] } : {}),
+      ...(it.by === '연구자' || it.by === 'AI' ? { by: it.by } : {}),
+      topics: Array.isArray(it.topics) ? [...new Set(it.topics.map((t) => str(t, 80)).filter((t): t is string => !!t))].slice(0, 30) : [],
+      fields,
+      source: oneOf(['fulltext', 'abstract', 'none'] as const, it.source, 'none'),
+    });
+  }
+  return { at: iso(x.at)!, topics: Array.isArray(x.topics) ? [...new Set(x.topics.map((t) => str(t, 80)).filter((t): t is string => !!t))].slice(0, 50) : [], items };
 }
 
 export function normSynthesisMeta(x: unknown): SynthesisMeta | undefined {
@@ -247,6 +315,7 @@ export function newSynthesisDoc(p: Project, targets: Material[], model: string, 
     topicResults: [],
     result: emptyResult(),
     edits: {},
+    snapshot: snapshotOf(p, targets, now),
   };
 }
 

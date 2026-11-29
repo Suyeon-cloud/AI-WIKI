@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { COMPARE_FIELDS, SYNTH_SECTIONS, type Claim, type EvidenceRef, type Material, type Project, type SynthesisDoc, type SynthesisMeta } from '../types';
+import { SYNTH_SECTIONS, type Claim, type EvidenceRef, type Material, type Project, type SynthesisDoc, type SynthesisMeta } from '../types';
 import { useStore } from '../store';
 import { authUser } from '../lib/auth';
 import { generate } from '../lib/ai';
@@ -8,18 +8,19 @@ import { loadFullText } from '../lib/fulltext-store';
 import type { FullTextDoc } from '../lib/fulltext';
 import { uid } from '../lib/utils';
 import { finalSelectedIds, effectiveTriage } from '../lib/triage';
-import { COMPARE_LABEL, effectiveCompare, planCompare, runCompare } from '../lib/compare';
+import { planCompare, runCompare } from '../lib/compare';
 import { SECTION_LABEL, coverageOf, groupByTopic, planSynthesis, runSynthesis } from '../lib/synthesize';
 import { effectiveResult, newSynthesisDoc, revertClaimEdit, setClaimEdit, synthesisCriteria, synthesisState } from '../lib/synthesis';
 import { browserSynthesisStore, SynthesisConflictError, type SynthesisStore } from '../lib/synthesis-store';
 import { CostConfirm, ModelSelect, useCostSettings } from './CostConfirm';
 import { Card, Empty, StatusBadge } from './ui';
+import { SynthesisVisuals } from './SynthesisVisuals';
+import { dedupeEvidence, evidenceWhere } from '../lib/synth-viz';
+import { useNav } from './ProjectDialog';
 
 const KIND = { supported: ['근거로 뒷받침', 'ok-tag'], inference: ['추론', 'chip'], insufficient: ['근거 부족', 'warn-tag'] } as const;
 const MATCH = { exact: '문구 일치', similar: '문구 유사', none: '문구 불일치', unchecked: '문구 확인 전' } as const;
 const SUPPORT = { supports: '주장 뒷받침', partial: '일부 뒷받침', contradicts: '주장과 반대', unrelated: '주장과 무관', unchecked: '뒷받침 확인 전' } as const;
-const SOURCE = { fulltext: '원문', abstract: '초록', card: '비교 카드', analysis: '개별 분석' } as const;
-const BASIS = { stated: '명시', summary: '분석 요약', inferred: '추론', researcher: '연구자 수정', missing: '정보 부족' } as const;
 
 interface RunState {
   running: boolean;
@@ -34,6 +35,7 @@ interface RunState {
  */
 export function SynthesisPanel({ project, materials, picked, unsavedView }: { project: Project; materials: Material[]; picked: Set<string>; unsavedView: boolean }) {
   const { state, dispatch, toast, saveBlocked } = useStore();
+  const nav = useNav();
   const [cost] = useCostSettings();
   const [model, setModel] = useState(cost.writingModel);
   const finals = useMemo(() => new Set(finalSelectedIds(materials)), [materials]);
@@ -178,7 +180,7 @@ export function SynthesisPanel({ project, materials, picked, unsavedView }: { pr
     }
   }
 
-  const title = (id: string) => latest.current.find((m) => m.id === id)?.title ?? `(삭제된 자료 ${id})`;
+  const title = (id: string) => view?.snapshot?.items.find((x) => x.id === id)?.title ?? latest.current.find((m) => m.id === id)?.title ?? `(삭제된 자료 ${id})`;
   const viewMeta = view ? metas.find((m) => m.id === view.id) : undefined;
   const viewState = view ? synthesisState(view, synthesisCriteria(project, latest.current.filter((m) => view.materialIds.includes(m.id)), view.model, view.promptVersion)) : null;
 
@@ -281,30 +283,18 @@ export function SynthesisPanel({ project, materials, picked, unsavedView }: { pr
               </section>
             );
           })}
-          <details className="synth-cards">
-            <summary>비교 카드 ({view.materialIds.length}편) — 목적·방법·대상·결과·한계</summary>
-            <div className="table-scroll">
-              <table className="table compact">
-                <thead><tr><th>자료</th>{COMPARE_FIELDS.map((f) => <th key={f}>{COMPARE_LABEL[f]}</th>)}</tr></thead>
-                <tbody>
-                  {view.materialIds.map((id) => {
-                    const m = latest.current.find((x) => x.id === id);
-                    const card = effectiveCompare(m?.compare);
-                    return (
-                      <tr key={id}>
-                        <td className="cell-title">{title(id)}</td>
-                        {COMPARE_FIELDS.map((f) => (
-                          <td key={f} className="small">
-                            <span className={card[f].basis === 'missing' ? 'warn-tag' : card[f].basis === 'stated' ? 'ok-tag' : 'chip'}>{BASIS[card[f].basis]}</span> {card[f].text}
-                          </td>
-                        ))}
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          </details>
+          <SynthesisVisuals
+            key={view.id}
+            info={{ title: viewMeta?.title ?? view.id, doc: view, staleParts: viewState?.state === 'stale' ? viewState.changed : undefined }}
+            exists={(id) => latest.current.some((m) => m.id === id)}
+            onOpen={(id) => { dispatch({ type: 'select', id }); nav.go('library'); }}
+            onSaveOutput={(md) => {
+              dispatch({ type: 'addOutput', output: { id: uid(), projectId: project.id, kind: '종합 분석', title: viewMeta?.title ?? '종합 분석', createdAt: new Date().toISOString(), model: view.model, content: md, materialIds: view.materialIds, viewHash: view.criteriaParts.view } });
+              dispatch({ type: 'log', event: { projectId: project.id, kind: '분석', text: `종합 분석 결과를 AI 결과물 기록에 저장 (${view.materialIds.length}편)` } });
+              toast('AI 결과물 기록에 저장했습니다. 분석 기록 탭에서 Drive·Obsidian으로 보낼 수 있습니다.', 'success');
+            }}
+            toast={(m, tone) => toast(m, tone ?? 'success')}
+          />
         </Card>
       )}
 
@@ -365,12 +355,10 @@ function ClaimView({ c, original, edited, title, draft, onDraft, onSave, onHide,
       )}
       {c.evidence.length > 0 && (
         <ul className="claim-evidence small">
-          {c.evidence
-            // 같은 자료의 인용 없는 근거는 인용 있는 근거가 있으면 생략 (한 번만 표시)
-            .filter((e, i, all) => e.quote || !all.some((o, j) => j !== i && o.materialId === e.materialId && (o.quote || j < i)))
+          {dedupeEvidence(c.evidence)
             .map((e: EvidenceRef, i) => (
             <li key={i}>
-              <b>{title(e.materialId)}</b> <span className="muted">[{e.source ? SOURCE[e.source] : '자료 지정 · 인용 없음'}{e.section && e.section !== (e.source ? SOURCE[e.source] : '') ? ` · ${e.section}` : ''}{e.pages ? ` · p.${e.pages}` : ''}]</span>{' '}
+              <b>{title(e.materialId)}</b> <span className="muted">[{evidenceWhere(e) || '자료 지정 · 인용 없음'}]</span>{' '}
               <span className={e.match === 'exact' ? 'ok-tag' : 'warn-tag'}>{MATCH[e.match]}</span> <span className={e.support === 'supports' ? 'ok-tag' : 'chip'}>{SUPPORT[e.support]}</span>
               {e.quote && (e.match === 'exact' ? <blockquote>{e.quote}</blockquote> : <p className="paraphrase">(직접 인용 아님) {e.quote}</p>)}
             </li>

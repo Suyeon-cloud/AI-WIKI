@@ -300,7 +300,7 @@ export interface ProjectEvent {
   text: string;
 }
 
-export const AI_OUTPUT_KINDS = ['전체 분석', '개별 분석', '목차 제안', '집필 초안', '학위논문 HWPX', '학술지논문 HWPX'] as const;
+export const AI_OUTPUT_KINDS = ['전체 분석', '개별 분석', '종합 분석', '목차 제안', '집필 초안', '학위논문 HWPX', '학술지논문 HWPX'] as const;
 export type AiOutputKind = (typeof AI_OUTPUT_KINDS)[number];
 
 /**
@@ -483,6 +483,34 @@ export interface SynthesisDoc {
   result: SynthesisResult;
   edits: Record<string, ClaimEdit>;
   usage?: { inputTokens: number; outputTokens: number; costUsd: number };
+  /** 분석 당시 자료·분류 기준 (비교표·그림은 이것만 사용 — 현재 데이터와 섞지 않음). 08-C 이전 결과에는 없음 */
+  snapshot?: SynthSnapshot;
+}
+/** 비교표 칸: 화면 값(연구자 수정본 우선)과 근거 성격, 원본 근거 */
+export interface SynthSnapField {
+  text: string;
+  basis: CompareBasis | 'researcher';
+  evidence: EvidenceRef[];
+}
+export interface SynthSnapItem {
+  id: string;
+  title: string;
+  /** 'YYYY' (서지 연도에서 확인된 경우만) */
+  year?: string;
+  authors?: string;
+  tier?: TriageTier;
+  /** 분류 주제 (연구자 판단 우선, 여러 개) */
+  topics: string[];
+  by?: '연구자' | 'AI';
+  /** 없는 칸 = 정보 부족 */
+  fields: Partial<Record<CompareField, SynthSnapField>>;
+  source: 'fulltext' | 'abstract' | 'none';
+}
+export interface SynthSnapshot {
+  at: string;
+  /** 당시 프로젝트 분류 주제 목록 (순서 유지) */
+  topics: string[];
+  items: SynthSnapItem[];
 }
 /** 프로젝트 JSON에 두는 목록용 요약 */
 export interface SynthesisMeta {
