@@ -5,6 +5,8 @@
  * - 전체 상태 백업 파일 생성·검증
  * - 가져오기 전 추가/갱신/충돌/중복 계획 수립
  */
+import type { SynthesisDoc } from '../types';
+import { backupSyntheses, normCompare, restoreSyntheses } from './synthesis';
 import { normPdfSource } from './pdf-source';
 import { normTriage } from './triage';
 import { normEdits } from './analysis-edits';
@@ -210,6 +212,7 @@ export function normalizeMaterial(x: unknown, fallbackTitle?: string): Material 
     importedFrom: (['KCI PDF', 'KCI Open API', 'PDF', 'Google Drive', 'Obsidian', '직접 입력'] as const).find((v) => v === x.importedFrom),
     triage: normTriage(x.triage),
     pdfSource: normPdfSource(x.pdfSource),
+    compare: normCompare(x.compare),
   };
   // 저장된 상태값을 믿지 않고 서지정보 내용으로 판단 (유형별 필수 항목이 모두 있어야 '입력됨')
   m.bibStatus = bibStatusOf(m);
@@ -260,6 +263,8 @@ export interface StateParseResult {
   dropped: number; // 검증 실패로 제외된 자료 수
   hasWriting: boolean;
   hasSettings: boolean;
+  /** 백업에 들어 있던 종합 분석 본문 (복원 후 이 기기 저장소에 넣음) */
+  synthesisDocs?: SynthesisDoc[];
 }
 
 /** v1(버전 표시 없음) 또는 v2 전체 상태를 검증해 AppState로 변환. 자료 배열이 없으면 오류. */
@@ -308,11 +313,14 @@ export function parseFullState(x: unknown): StateParseResult {
     else kept.push(m);
   }
   const keptIds = new Set(kept.map((m) => m.id));
+  // 종합 분석: 프로젝트가 있는 것만 (본문은 백업 파일에 있을 때만 함께 읽음)
+  const syn = restoreSyntheses(x, new Set(projects.map((p) => p.id)));
   const selectedId = typeof x.selectedId === 'string' && keptIds.has(x.selectedId) ? x.selectedId : null;
   const currentProjectId =
     typeof x.currentProjectId === 'string' && projects.some((p) => p.id === x.currentProjectId) ? x.currentProjectId : (projects[0]?.id ?? null);
   return {
-    state: { materials: kept, settings, writing: normalizeWriting(x.writing), selectedId, projects, currentProjectId, events, aiOutputs, theses },
+    state: { materials: kept, settings, writing: normalizeWriting(x.writing), selectedId, projects, currentProjectId, events, aiOutputs, theses, ...(syn.syntheses.length ? { syntheses: syn.syntheses } : {}), ...(syn.trash.length ? { synthesisTrash: syn.trash } : {}) },
+    ...(syn.docs.length ? { synthesisDocs: syn.docs } : {}),
     fromVersion,
     dropped,
     hasWriting: isObj(x.writing),
@@ -322,7 +330,7 @@ export function parseFullState(x: unknown): StateParseResult {
 
 export const BACKUP_KIND = 'ai-wiki-backup';
 
-export function buildBackup(state: AppState) {
+export function buildBackup(state: AppState, extra: { synthesisDocs?: SynthesisDoc[] } = {}) {
   return {
     app: 'AI WIKI',
     kind: BACKUP_KIND,
@@ -337,6 +345,8 @@ export function buildBackup(state: AppState) {
     events: state.events,
     aiOutputs: state.aiOutputs,
     theses: state.theses,
+    ...(state.syntheses?.length ? backupSyntheses(state.syntheses, extra.synthesisDocs ?? []) : {}),
+    ...(state.synthesisTrash?.length ? { synthesisTrash: state.synthesisTrash } : {}),
   };
 }
 

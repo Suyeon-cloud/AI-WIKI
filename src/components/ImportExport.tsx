@@ -1,3 +1,7 @@
+import { browserSynthesisStore } from '../lib/synthesis-store';
+import { rehomeSyntheses } from '../lib/synthesis';
+import { authUser } from '../lib/auth';
+import type { SynthesisDoc } from '../types';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { RelevancePick, RelevanceStatus, useAiRelevance } from './RelevancePick';
 import type { AppState, Material } from '../types';
@@ -19,11 +23,13 @@ import { IMPORT_ACCEPT, parseImportFile, type ParsedCandidate } from '../lib/imp
 import { Card, StatusBadge } from './ui';
 
 export function downloadBackup(state: AppState) {
-  downloadFile(
-    `ai-wiki-backup-${new Date().toISOString().slice(0, 10)}.json`,
-    JSON.stringify(buildBackup(state), null, 2),
-    'application/json',
-  );
+  void (async () => {
+    // 종합 분석 본문(이 기기에 있는 것)도 함께 담는다 — 없으면 목록만
+    let synthesisDocs: SynthesisDoc[] = [];
+    const userId = authUser()?.id;
+    if (userId && state.syntheses?.length) synthesisDocs = await browserSynthesisStore().then((s) => s.collect(userId, state.syntheses!)).catch(() => []);
+    downloadFile(`ai-wiki-backup-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(buildBackup(state, { synthesisDocs }), null, 2), 'application/json');
+  })();
 }
 
 const STATUS_ORDER: ImportStatus[] = ['add', 'update', 'conflict', 'duplicate', 'same'];
@@ -163,7 +169,10 @@ export function ImportFlow({
 
   function applyRestore(b: StateParseResult) {
     // v1 '전체 JSON 백업'에는 집필 상태가 없으므로 현재 집필 내용을 유지한다.
-    dispatch({ type: 'restore', state: { ...b.state, writing: b.hasWriting ? b.state.writing : state.writing } });
+    const userId = authUser()?.id;
+    const syntheses = userId && b.state.syntheses ? rehomeSyntheses(b.state.syntheses, userId) : undefined;
+    dispatch({ type: 'restore', state: { ...b.state, writing: b.hasWriting ? b.state.writing : state.writing, ...(syntheses ? { syntheses } : {}) } });
+    if (userId && b.synthesisDocs?.length) void browserSynthesisStore().then((s) => s.restoreLocal(userId, b.synthesisDocs!)).catch(() => toast('종합 분석 본문 일부를 이 기기에 넣지 못했습니다.', 'error'));
     toast(`백업을 복원했습니다. 자료 ${b.state.materials.length}건${b.hasWriting ? ', 설정·집필 상태 포함' : ', 설정 포함 (집필 상태는 백업에 없어 현재 내용 유지)'}`);
     close();
   }

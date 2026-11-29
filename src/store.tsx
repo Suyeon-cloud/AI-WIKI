@@ -1,3 +1,5 @@
+import { trashProjectSyntheses } from './lib/synthesis';
+import type { SynthesisMeta, SynthesisTrash } from './types';
 import { createContext, useCallback, useContext, useEffect, useReducer, useRef, useState, type ReactNode } from 'react';
 import {
   type AiOutput,
@@ -52,6 +54,9 @@ type Action =
   | { type: 'addOutput'; output: AiOutput }
   | { type: 'updateOutput'; id: string; patch: Partial<AiOutput> }
   | { type: 'removeOutput'; id: string }
+  | { type: 'upsertSynthesis'; meta: SynthesisMeta }
+  | { type: 'removeSynthesis'; id: string }
+  | { type: 'setSynthesisTrash'; trash: SynthesisTrash[] }
   | { type: 'thesis'; projectId: string; patch: Partial<ThesisDraft> };
 
 /** 처음 실행: 샘플 없이 빈 상태로 시작한다 (대문에서 첫 프로젝트를 만든다) */
@@ -122,7 +127,8 @@ function reducer(state: AppState, a: Action): AppState {
     case 'restore':
       return a.state;
     case 'reset':
-      return initial();
+      // 종합 분석 파일은 바로 지우지 않고 정리 대상으로 남긴다 (고아 파일 방지)
+      return { ...initial(), synthesisTrash: [...(state.synthesisTrash ?? []), ...(state.syntheses ?? []).map((s) => ({ id: s.id, projectId: s.projectId, storagePath: s.storagePath, at: now() }))] };
 
     case 'createProject':
       return withEvent(
@@ -144,8 +150,22 @@ function reducer(state: AppState, a: Action): AppState {
         aiOutputs: state.aiOutputs.filter((o) => o.projectId !== a.id),
         theses: state.theses.filter((t) => t.projectId !== a.id),
         events: state.events.filter((e) => e.projectId !== a.id),
+        // 종합 분석은 목록에서 빼고 파일 정리 대상(휴지통)으로 옮긴다
+        ...trashProjectSyntheses(state, a.id),
       };
     }
+    case 'upsertSynthesis': {
+      const list = state.syntheses ?? [];
+      const exists = list.some((s) => s.id === a.meta.id);
+      return { ...state, syntheses: exists ? list.map((s) => (s.id === a.meta.id ? a.meta : s)) : [a.meta, ...list] };
+    }
+    case 'removeSynthesis': {
+      const gone = (state.syntheses ?? []).find((s) => s.id === a.id);
+      if (!gone) return state;
+      return { ...state, syntheses: (state.syntheses ?? []).filter((s) => s.id !== a.id), synthesisTrash: [...(state.synthesisTrash ?? []), { id: gone.id, projectId: gone.projectId, storagePath: gone.storagePath, at: now() }] };
+    }
+    case 'setSynthesisTrash':
+      return { ...state, synthesisTrash: a.trash };
     case 'selectProject':
       return { ...state, currentProjectId: a.id, selectedId: state.materials.find((m) => m.id === state.selectedId)?.projectId === a.id ? state.selectedId : null };
     case 'moveMaterials': {

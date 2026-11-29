@@ -114,6 +114,8 @@ export interface Material {
   triage?: MaterialTriage;
   // ── 공개 원문 PDF 확보 기록 ──
   pdfSource?: PdfSource;
+  // ── 다수 논문 종합 분석용 비교 카드 (목적·방법·대상·결과·한계) ──
+  compare?: CompareCard;
 }
 
 export const PDF_STATUSES = ['pending', 'found', 'saved', 'mismatch', 'restricted', 'not_found', 'error'] as const;
@@ -361,6 +363,10 @@ export interface AppState {
   events: ProjectEvent[];
   aiOutputs: AiOutput[];
   theses: ThesisDraft[];
+  /** 다수 논문 종합 분석 목록 (본문은 비공개 Storage·IndexedDB에, 여기에는 목록용 요약만) */
+  syntheses?: SynthesisMeta[];
+  /** 삭제된 프로젝트·초기화로 지울 종합 분석 파일 (정리 실패 시 다음에 다시 시도 — 고아 파일 방지) */
+  synthesisTrash?: SynthesisTrash[];
 }
 
 export type PageKey =
@@ -372,3 +378,122 @@ export type PageKey =
   | 'writing'
   | 'references'
   | 'settings';
+
+/* ───────── 다수 논문 종합 분석 (STEP 08) ───────── */
+
+export const COMPARE_FIELDS = ['purpose', 'method', 'subjects', 'results', 'limitations'] as const;
+export type CompareField = (typeof COMPARE_FIELDS)[number];
+/** 근거 문구가 원문과 맞는지 (원문 대조) */
+export const EVIDENCE_MATCHES = ['exact', 'similar', 'none', 'unchecked'] as const;
+export type EvidenceMatchState = (typeof EVIDENCE_MATCHES)[number];
+/** 그 근거가 주장을 실제로 뒷받침하는지 (문구 일치와 별개) */
+export const EVIDENCE_SUPPORTS = ['supports', 'partial', 'contradicts', 'unrelated', 'unchecked'] as const;
+export type EvidenceSupport = (typeof EVIDENCE_SUPPORTS)[number];
+
+export interface EvidenceRef {
+  materialId: string;
+  quote?: string;
+  section?: string;
+  pages?: string;
+  /** 문구 일치: 원문 확인 · 유사 · 원문 없음/불일치 · 확인 전 */
+  match: EvidenceMatchState;
+  /** 주장 뒷받침: 지지 · 일부 · 반대 · 무관 · 확인 전 */
+  support: EvidenceSupport;
+  /** 뒷받침 판단을 누가 했는지 */
+  checkedBy?: 'ai' | 'researcher';
+}
+
+/** 비교 카드: 항목별 값과 근거. 기존 개별 분석에서 가져온 값과 AI가 보충한 값을 구분 */
+export interface CompareCard {
+  fields: Partial<Record<CompareField, { text: string; from: 'analysis' | 'ai' | 'researcher'; evidence: EvidenceRef[] }>>;
+  /** 재사용 지문 (자료 내용·분석 수정본·원문·관점·모델·버전) */
+  key: string;
+  viewHash: string;
+  model?: string;
+  at: string;
+}
+
+export const CLAIM_KINDS = ['supported', 'inference', 'insufficient'] as const;
+/** 주장 성격: 근거로 뒷받침 · 추론 · 근거 부족 */
+export type ClaimKind = (typeof CLAIM_KINDS)[number];
+export interface Claim {
+  id: string;
+  text: string;
+  kind: ClaimKind;
+  evidence: EvidenceRef[];
+}
+export const SYNTH_SECTIONS = ['overview', 'commonalities', 'differences', 'trends', 'gaps', 'differentiation', 'questions'] as const;
+export type SynthSection = (typeof SYNTH_SECTIONS)[number];
+export type SynthesisResult = Record<SynthSection, Claim[]>;
+/** 연구자 수정본 (주장 id별, AI 원본은 그대로) */
+export interface ClaimEdit {
+  text?: string;
+  kind?: ClaimKind;
+  evidence?: EvidenceRef[];
+  note?: string;
+  hidden?: boolean;
+  at: string;
+}
+export interface SynthesisProgress {
+  cards: { done: string[]; total: number };
+  topics: { done: string[]; total: number };
+  final: boolean;
+}
+export const SYNTH_STATUSES = ['running', 'partial', 'done', 'failed'] as const;
+export type SynthesisStatus = (typeof SYNTH_STATUSES)[number];
+/** 기준 지문을 이루는 부분 (무엇이 바뀌었는지 보여 주기 위해 따로 보관) */
+export interface CriteriaParts {
+  targets: string;
+  view: string;
+  topics: string;
+  sources: string;
+  engine: string;
+}
+/** 종합 분석 본문 (Storage·IndexedDB에 저장) */
+export interface SynthesisDoc {
+  version: 1;
+  id: string;
+  projectId: string;
+  createdAt: string;
+  updatedAt: string;
+  /** 저장할 때마다 1씩 증가 — 다른 창·기기의 덮어쓰기 방지 */
+  revision: number;
+  criteriaKey: string;
+  criteriaParts: CriteriaParts;
+  materialIds: string[];
+  model: string;
+  promptVersion: number;
+  status: SynthesisStatus;
+  progress: SynthesisProgress;
+  /** 주제별 중간 결과 (분할 분석) */
+  topicResults: { topic: string; materialIds: string[]; result: Partial<SynthesisResult> }[];
+  /** 최종 결과 (AI 원본) */
+  result: SynthesisResult;
+  edits: Record<string, ClaimEdit>;
+  usage?: { inputTokens: number; outputTokens: number; costUsd: number };
+}
+/** 프로젝트 JSON에 두는 목록용 요약 */
+export interface SynthesisMeta {
+  id: string;
+  projectId: string;
+  title: string;
+  createdAt: string;
+  updatedAt: string;
+  revision: number;
+  criteriaKey: string;
+  criteriaParts: CriteriaParts;
+  materialCount: number;
+  model: string;
+  status: SynthesisStatus;
+  /** 본문 지문 (불러올 때 손상·다른 판본 확인) */
+  hash: string;
+  /** 클라우드 저장 여부 (false면 이 기기에만 — 다시 올리기 대상) */
+  cloud: boolean;
+  storagePath: string;
+}
+export interface SynthesisTrash {
+  id: string;
+  projectId: string;
+  storagePath: string;
+  at: string;
+}

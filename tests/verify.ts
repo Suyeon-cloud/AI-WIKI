@@ -8,7 +8,7 @@
  *  5. 참고문헌 서식 (유형별 필수 항목, APA·Chicago·MLA·국내 일반형)
  * 서식 예시 중 한글 저자 자료는 검증용 가상 자료다.
  */
-import { buildBackup, normBib, normalizeMaterial, parseFullState, planImport, resolveImport } from '../src/lib/data';
+import { buildBackup, normBib, normalizeMaterial, normalizeSettings, parseFullState, planImport, resolveImport } from '../src/lib/data';
 import { parseImportFile, readClipNote, readTranscriptNote } from '../src/lib/importers';
 import { materialToMarkdown, materialToText, markdownToHtml } from '../src/lib/utils';
 import { checkBib, formatCitation, sameAuthorYear, segsToHtml, segsToText, sortForStyle, type CitationStyle } from '../src/lib/citation';
@@ -42,7 +42,9 @@ import { PAPER_MAX_TOKENS, autoSectionIds, cacheHit, collectionRequest, compactB
 import { planTranscriptEnrich, summarizeTranscript, transcriptPatch, type YtField } from '../src/lib/yt-enrich';
 import { buildThesisHwpx, thesisXml, zipStore, type ThesisDoc } from '../src/lib/hwpx';
 import sampleThesis from '../.claude/skills/hufs-thesis-writing/examples/sample-thesis.json';
-import type { Analysis, AppState, Bib, Material, Project } from '../src/types';
+import type { Analysis, AppState, Bib, Material, Project, SynthesisDoc } from '../src/types';
+import { claimSupport, effectiveResult, emptyResult, newSynthesisDoc, normClaim, normCompare, normSynthesisDoc, orphanPaths, rehomeSyntheses, revertClaimEdit, setClaimEdit, synthesisCriteria, synthesisPath, synthesisState, trashProjectSyntheses } from '../src/lib/synthesis';
+import { createSynthesisStore, SynthesisConflictError } from '../src/lib/synthesis-store';
 import obsidianNote from './fixtures/obsidian-real-note.md';
 import v1Storage from './fixtures/v1-storage.json';
 
@@ -1975,6 +1977,125 @@ async function fulltextTests() {
   reset([savedElsewhere('X3')]);
   await runAcquire(planAcquire([...store.values()], { driveOn: true }), deps({ refetchBody: null }));
   ok(!S('X3').pdfSource!.driveFileId && /직접 올려/.test(S('X3').pdfSource!.driveMessage!), '다시 받지 못하면 수동 업로드 안내');
+  }
+  {
+  const assertRejects = async (p: Promise<unknown>, E: new (...a: never[]) => Error, label: string) => { let thrown: unknown; try { await p; } catch (e) { thrown = e; } ok(thrown instanceof E, label); };
+  section('17-21. 종합 분석 저장 구조: 정리 함수 · 기준 지문 · 수정본 · 저장소(가짜) · 휴지통 · 백업');
+  const P = normalizeProject({ id: 'PS', name: '종합 프로젝트', topic: 't', keywords: ['k'], defaultView: '가'.repeat(4100), triageTopics: ['이미지', '영상'], createdAt: '2026-01-01T00:00:00.000Z' })!;
+  const sm = (id: string, extra: Record<string, unknown> = {}) => normalizeMaterial({ id, title: `자료 ${id}`, sourceType: 'PDF', createdAt: '2026-11-01T00:00:00.000Z', projectId: 'PS', abstract: '초록 '.repeat(30), ...extra })!;
+  const ms = [sm('m1'), sm('m2'), sm('m3')];
+  // 비교 카드
+  const card = normCompare({ fields: { method: { text: '설문', from: 'analysis', evidence: [{ materialId: 'm1', quote: '설문을 실시', match: 'exact', support: 'supports' }] }, bogus: { text: 'x' } }, key: 'k', viewHash: 'v', at: '2026-11-20T00:00:00Z' })!;
+  ok(card.fields.method!.text === '설문' && !('bogus' in card.fields) && card.fields.method!.evidence[0].match === 'exact', '비교 카드 정리 (알 수 없는 항목 버림)');
+  ok(normalizeMaterial({ ...ms[0], compare: card })!.compare?.fields.method?.from === 'analysis' && ms[0].compare === undefined, '비교 카드 저장·복원, 기존 자료는 없음 그대로');
+  // 주장·근거: 문구 일치와 주장 뒷받침을 따로
+  const allowed = new Set(['m1', 'm2']);
+  const cl = normClaim({ id: 'c1', text: '공통적으로 설문을 썼다', kind: 'supported', evidence: [{ materialId: 'm1', quote: 'q', match: 'exact', support: 'unrelated' }, { materialId: 'fake', match: 'exact', support: 'supports' }] }, allowed)!;
+  ok(cl.evidence.length === 1 && cl.evidence[0].match === 'exact' && cl.evidence[0].support === 'unrelated', '대상 밖 자료 id는 버림 · 문구 일치(exact)와 뒷받침(무관)을 따로 기록');
+  const s1 = claimSupport(cl);
+  ok(s1.quoteVerified === 1 && s1.supported === 0, '문구는 원문과 맞지만 주장을 뒷받침하지는 않음을 구분');
+  eq(normClaim({ id: 'c2', text: 'x', kind: 'supported', evidence: [] }, allowed)!.kind, 'insufficient', '근거 없는 "근거 있음" 주장은 근거 부족으로');
+  eq(normClaim({ id: 'c3', text: 'x', kind: '???', evidence: [] })!.kind, 'inference', '알 수 없는 성격은 추론');
+  // 기준 지문
+  const c0 = synthesisCriteria(P, ms, 'claude-sonnet-5-5');
+  const meta0 = { criteriaKey: c0.key, criteriaParts: c0.parts };
+  eq(synthesisState(meta0, synthesisCriteria(P, [...ms].reverse(), 'claude-sonnet-5-5')), { state: 'current', changed: [] }, '자료 순서만 바뀌면 같은 기준');
+  eq(synthesisState(meta0, synthesisCriteria({ ...P, defaultView: '나'.repeat(4100) }, ms, 'claude-sonnet-5-5')).changed, ['기본 관점'], '관점 변경 감지');
+  eq(synthesisState(meta0, synthesisCriteria(P, ms.slice(0, 2), 'claude-sonnet-5-5')).changed, ['대상 자료', '분류·주제', '원문·개별 분석'], '대상 자료 변경 감지');
+  const fin = normalizeMaterial({ ...ms[0], triage: { final: { tier: '핵심', topics: ['영상'], selected: true, at: '2026-11-20T00:00:00Z' } } })!;
+  eq(synthesisState(meta0, synthesisCriteria(P, [fin, ms[1], ms[2]], 'claude-sonnet-5-5')).changed, ['분류·주제'], '연구자 분류 변경 감지');
+  const withAna = (m: Material, summary: string) => normalizeMaterial({ ...m, analysis: { ...aiA, summary } })!;
+  const cA = synthesisCriteria(P, [withAna(ms[0], '원래 요약'), ms[1], ms[2]], 'claude-sonnet-5-5');
+  const edited = withAna(ms[0], '원래 요약');
+  const cB = synthesisCriteria(P, [normalizeMaterial({ ...edited, analysis: setEdit(edited.analysis!, 'summary', '연구자가 고친 요약') })!, ms[1], ms[2]], 'claude-sonnet-5-5');
+  eq(synthesisState({ criteriaKey: cA.key, criteriaParts: cA.parts }, cB).changed, ['원문·개별 분석'], '개별 분석 수정본 변경 감지');
+  const ftM = normalizeMaterial({ ...ms[1], fulltext: { hash: 'new-full', fileName: 'f.pdf', pages: 3, chars: 900, sections: 2, savedAt: '2026-11-20T00:00:00.000Z', cloud: true } })!;
+  eq(synthesisState(meta0, synthesisCriteria(P, [ms[0], ftM, ms[2]], 'claude-sonnet-5-5')).changed, ['원문·개별 분석'], '원문 등록 변경 감지');
+  eq(synthesisState(meta0, synthesisCriteria(P, ms, 'claude-haiku-5-5')).changed, ['모델·프롬프트'], '모델 변경 감지');
+  eq(synthesisState(meta0, synthesisCriteria(P, ms, 'claude-sonnet-5-5', 2)).changed, ['모델·프롬프트'], '프롬프트 버전 변경 감지');
+  // 문서 · 수정본
+  const doc0 = newSynthesisDoc(P, ms, 'claude-sonnet-5-5', 'syn1', new Date('2026-11-29T00:00:00Z'));
+  const docAi: SynthesisDoc = { ...doc0, status: 'done', result: { ...doc0.result, commonalities: [{ id: 'c1', text: 'AI 원문 주장', kind: 'supported', evidence: [{ materialId: 'm1', match: 'exact', support: 'supports' }] }, { id: 'c2', text: '숨길 주장', kind: 'inference', evidence: [] }] } };
+  const docEd = setClaimEdit(setClaimEdit(docAi, 'c1', { text: '연구자 수정 주장', evidence: [] }), 'c2', { hidden: true });
+  ok(docEd.result.commonalities[0].text === 'AI 원문 주장' && effectiveResult(docEd).commonalities[0].text === '연구자 수정 주장', 'AI 원본 보존 · 화면은 수정본');
+  ok(effectiveResult(docEd).commonalities.length === 1 && effectiveResult(docEd).commonalities[0].kind === 'insufficient', '숨긴 주장 제외 · 근거를 지우면 근거 부족으로 표시');
+  ok(revertClaimEdit(docEd, 'c1').edits.c1 === undefined && revertClaimEdit(docEd, 'c1').edits.c2?.hidden === true, '수정본 하나만 되돌리기');
+  ok(setClaimEdit(docAi, 'c1', { evidence: [{ materialId: 'outsider', match: 'exact', support: 'supports' }] }).edits.c1.evidence!.length === 0, '연구자 수정에서도 대상 밖 자료 id는 거부');
+  ok(normSynthesisDoc(JSON.parse(JSON.stringify(docEd)))!.edits.c1.text === '연구자 수정 주장' && normSynthesisDoc({ ...docEd, version: 2 }) === undefined, '본문 저장·복원 · 다른 형식 판은 거부');
+  // 가짜 저장소
+  const mkLocal = () => { const m = new Map<string, unknown>(); return { map: m, api: { get: async (k: string) => m.get(k), put: async (k: string, v: unknown) => { m.set(k, JSON.parse(JSON.stringify(v))); }, del: async (k: string) => { m.delete(k); } } }; };
+  const mkCloud = () => {
+    const files = new Map<string, string>();
+    let failUpload = 0, failRemove = 0;
+    return {
+      files, failNextUpload: () => (failUpload = 1), failNextRemove: () => (failRemove = 1),
+      api: {
+        upload: async (p: string, body: string, upsert: boolean) => { if (failUpload) { failUpload = 0; return { error: 'network' }; } if (!upsert && files.has(p)) return { error: 'The resource already exists' }; files.set(p, body); return {}; },
+        download: async (p: string) => files.get(p) ?? null,
+        remove: async (ps: string[]) => { if (failRemove) { failRemove = 0; return { error: 'network' }; } ps.forEach((p) => files.delete(p)); return {}; },
+        list: async (prefix: string) => [...files.keys()].filter((k) => k.startsWith(prefix)),
+      },
+    };
+  };
+  const L = mkLocal(), C = mkCloud();
+  const store = createSynthesisStore({ local: L.api, cloud: C.api });
+  const r1 = await store.save('userA', docAi, 0, { now: new Date('2026-11-29T01:00:00Z') });
+  ok(r1.doc.revision === 1 && r1.meta.cloud && r1.meta.storagePath === 'userA/synthesis/PS/syn1.json' && C.files.has('userA/synthesis/PS/syn1.json'), '저장: 이 기기 + 클라우드 (사용자·프로젝트 경로)');
+  ok(JSON.stringify(r1.meta).length < 1200 && !('result' in r1.meta), '프로젝트 상태에는 목록용 요약만');
+  ok((await store.load('userA', r1.meta))?.result.commonalities[0].text === 'AI 원문 주장', '불러오기 (이 기기)');
+  await assertRejects(store.save('userA', r1.doc, 0), SynthesisConflictError, '기대 판이 다르면 거부 (덮어쓰기 방지)');
+  const r2 = await store.save('userA', setClaimEdit(r1.doc, 'c1', { text: '수정' }), 1);
+  ok(r2.doc.revision === 2 && r2.meta.hash !== r1.meta.hash, '수정 저장 시 판·지문 갱신');
+  ok((await store.load('userA', r1.meta)) === undefined, '옛 목록 지문으로는 새 판을 쓰지 않음 (다른 판 감지)');
+  const L2 = mkLocal();
+  const otherDevice = createSynthesisStore({ local: L2.api, cloud: C.api });
+  ok((await otherDevice.load('userA', r2.meta))?.edits.c1.text === '수정' && L2.map.size === 1, '다른 기기: 클라우드에서 불러와 이 기기에 보관');
+  await assertRejects(otherDevice.save('userA', { ...docAi, id: 'syn1' }, 0), SynthesisConflictError, '다른 기기에서 같은 id 새 결과는 클라우드 기존 파일을 덮어쓰지 않음');
+  ok((await store.load('userB', r2.meta)) === undefined, '다른 사용자 키로는 이 기기 본문을 읽지 못함');
+  ok((await store.load('userA', { ...r2.meta, projectId: 'OTHER' })) === undefined, '다른 프로젝트 목록으로는 읽지 않음');
+  L.map.set('userA:syn1', { ...(L.map.get('userA:syn1') as object), result: emptyResult() });
+  ok((await store.load('userA', r2.meta))?.edits.c1.text === '수정', '이 기기 본문이 손상되면 클라우드 본문으로 복구');
+  // 클라우드 실패 → 재시도
+  C.failNextUpload();
+  const r3 = await store.save('userA', { ...docAi, id: 'syn2' }, 0);
+  ok(!r3.meta.cloud && r3.cloudError === 'network' && L.map.has('userA:syn2') && !C.files.has('userA/synthesis/PS/syn2.json'), '클라우드 실패: 이 기기에는 저장, 목록에 cloud:false');
+  const r3b = await store.retryCloud('userA', r3.meta);
+  ok(r3b.cloud && C.files.has('userA/synthesis/PS/syn2.json'), '나중에 다시 올리기');
+  ok((await store.retryCloud('userA', { ...r3.meta, cloud: false })).cloud, '이미 같은 본문이 클라우드에 있으면 올린 것으로 처리');
+  // 프로젝트 삭제 → 휴지통 → 정리
+  const metas = [r2.meta, r3b, { ...r2.meta, id: 'syn9', projectId: 'PX', storagePath: 'userA/synthesis/PX/syn9.json' }];
+  const t = trashProjectSyntheses({ syntheses: metas, synthesisTrash: [] }, 'PS', new Date('2026-11-29T02:00:00Z'));
+  ok(t.syntheses!.map((m) => m.id).join() === 'syn9' && t.synthesisTrash!.map((x) => x.id).join() === 'syn1,syn2', '프로젝트 삭제: 목록에서 빼고 파일 정리 대상으로 (다른 프로젝트 보존)');
+  C.failNextRemove();
+  const left = await store.purgeTrash('userA', [...t.synthesisTrash!, { id: 'z', projectId: 'P', storagePath: 'userB/synthesis/P/z.json', at: '2026-11-29T00:00:00.000Z' }]);
+  ok(left.map((x) => x.id).join() === 'syn1,z' && !C.files.has('userA/synthesis/PS/syn2.json') && C.files.has('userA/synthesis/PS/syn1.json'), '정리 실패분은 남겨 재시도 · 다른 사용자 경로는 건드리지 않음');
+  ok((await store.purgeTrash('userA', left.filter((x) => x.id === 'syn1'))).length === 0 && !L.map.has('userA:syn1'), '재시도로 정리 완료 (이 기기 본문도 삭제)');
+  C.files.set('userA/synthesis/PS/orphan.json', '{}');
+  const orph = await store.sweepOrphans('userA', [metas[2]], [], { dryRun: true });
+  ok(orph.join() === 'userA/synthesis/PS/orphan.json' && C.files.has('userA/synthesis/PS/orphan.json'), '고아 파일 찾기 (먼저 목록만 — 지우지 않음)');
+  await store.sweepOrphans('userA', [metas[2]], []);
+  ok(!C.files.has('userA/synthesis/PS/orphan.json'), '확인 후 고아 파일 정리');
+  // 백업 · 복원
+  const state0 = { materials: ms, settings: normalizeSettings({}), writing: DEFAULT_WRITING, selectedId: null, projects: [P], currentProjectId: 'PS', events: [], aiOutputs: [], theses: [], syntheses: [r2.meta, metas[2]], synthesisTrash: [] } as AppState;
+  const bk = buildBackup(state0, { synthesisDocs: [r2.doc] });
+  ok(Array.isArray((bk as { synthesisDocs?: unknown[] }).synthesisDocs) && (bk as { synthesisDocs: unknown[] }).synthesisDocs.length === 1, '백업에 목록 + 이 기기 본문 포함');
+  const back = parseFullState(JSON.parse(JSON.stringify(bk)));
+  ok(back.state.syntheses?.map((m) => m.id).join() === 'syn1' && back.synthesisDocs?.[0].id === 'syn1', '복원: 프로젝트가 있는 결과만 (삭제된 프로젝트 PX 제외), 본문 함께');
+  const tampered = JSON.parse(JSON.stringify(bk));
+  tampered.synthesisDocs[0].result.overview = [{ id: 'evil', text: '바뀐 내용', kind: 'inference', evidence: [] }];
+  ok(parseFullState(tampered).synthesisDocs === undefined, '목록 지문과 다른 본문은 복원하지 않음');
+  const re = rehomeSyntheses(back.state.syntheses!, 'userC');
+  ok(re[0].storagePath === 'userC/synthesis/PS/syn1.json' && !re[0].cloud, '다른 계정에 복원: 현재 사용자 경로로, 다시 올릴 대상');
+  const L3 = mkLocal();
+  const s3 = createSynthesisStore({ local: L3.api });
+  await s3.restoreLocal('userC', back.synthesisDocs!);
+  ok((await s3.load('userC', re[0]))?.edits.c1.text === '수정', '복원 본문을 이 기기에 넣고 불러오기');
+  L3.map.set('userC:syn1', { ...r2.doc, revision: 5 });
+  ok((await s3.restoreLocal('userC', back.synthesisDocs!)) === 0, '이 기기에 더 새로운 판이 있으면 백업으로 덮어쓰지 않음');
+  const plain = parseFullState(JSON.parse(JSON.stringify({ ...state0, syntheses: undefined, synthesisTrash: undefined })));
+  ok(plain.state.syntheses === undefined && plain.synthesisDocs === undefined && plain.state.aiOutputs.length === 0, '기존 데이터(종합 분석 없음)는 그대로 읽힘');
+  ok(orphanPaths(['userA/synthesis/PS/a.json', 'userA/other.json'], [], []).join() === 'userA/synthesis/PS/a.json', '종합 분석 경로만 고아 판정 (원문 파일 제외)');
+  ok((() => { try { synthesisPath('user/A', 'PS', 'x'); return false; } catch { return true; } })(), '경로에 쓸 수 없는 id는 거부');
   }
   }
   const noLim = { ...aiA, limitations: undefined, citationCandidate: '' };
