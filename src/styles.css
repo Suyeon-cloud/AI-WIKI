@@ -912,3 +912,6 @@ input[type='radio'], input[type='checkbox'], input[type='range'] { width: auto; 
 .tier-low { color: #7a7873; }
 .tier-hold { color: #a35a00; }
 .stat-chip.tier-core b, .stat-chip.tier-sub b, .stat-chip.tier-low b, .stat-chip.tier-hold b { color: inherit; }
+
+.cand-list { margin: 4px 0 0; padding-left: 16px; }
+.cand-list li { margin-bottom: 2px; }

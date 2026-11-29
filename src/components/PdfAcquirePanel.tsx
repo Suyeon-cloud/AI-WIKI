@@ -9,7 +9,8 @@ import { loadPdf, saveFullText, savePdf } from '../lib/fulltext-store';
 import { ensureProjectFolders, findAppPdf, uploadNewPdf } from '../lib/drive';
 import { PROJECT_SUBFOLDERS, folderName } from '../lib/projects';
 import { safeFileName } from '../lib/utils';
-import { checkOaPdfs, manualLinks, requestOaPdf } from '../lib/oa-pdf';
+import { checkOaPdfs, manualLinks, requestOaPdf, requestOaPdfTarget } from '../lib/oa-pdf';
+import { requestOaSearch } from '../lib/oa-search';
 import { PDF_STATUS_LABEL, materialDoi } from '../lib/pdf-source';
 import { acquireState, acquireSummary, driveUploader, filterAcquire, planAcquire, runAcquire, type AcquireFilter } from '../lib/pdf-acquire';
 import { finalSelectedIds } from '../lib/triage';
@@ -58,7 +59,8 @@ export function PdfAcquirePanel({ project, materials, picked }: { project: Proje
   const plan = useMemo(() => planAcquire(targets, { driveOn: conn.drive }), [targets, conn.drive]);
   const sum = useMemo(() => acquireSummary(targets), [targets]);
   const list = useMemo(() => filterAcquire(targets, filter), [targets, filter]);
-  const work = plan.todo.length + plan.duplicate.length + plan.driveRetry.length;
+  const work = plan.todo.length + plan.duplicate.length + plan.driveRetry.length + plan.titleTodo.length;
+  const searches = plan.titleTodo.filter((t) => !t.reuse).length;
 
   async function start() {
     setConfirm(false);
@@ -89,6 +91,23 @@ export function PdfAcquirePanel({ project, materials, picked }: { project: Proje
         const r = await saveFullText(userId, doc);
         return fullTextMeta(doc, r.cloud);
       },
+      // DOI 없는 자료: 제목(+연도) 검색 → 명확히 1건이면 그 작업으로 받기
+      search: (q) => requestOaSearch(q, { token, signal: c.signal }),
+      checkTarget: (m, target) =>
+        checkOaPdfs([m], { todo: [{ id: m.id, doi: target.doi ?? '' }], duplicate: [] }, {
+          request: (_doi, signal) => requestOaPdfTarget(target.doi ? { doi: target.doi } : { openalexId: target.openalexId }, { token, signal }),
+          readPages: async (b) => (await readPdf(b, 3)).pages,
+          sha256,
+          signal: c.signal,
+        }),
+      // 다른 기기에서 Drive 업로드를 재개할 때: 같은 공개 원문을 다시 받아 해시가 같을 때만 올림
+      refetch: async (m) => {
+        const s = m.pdfSource;
+        if (!s?.doi && !s?.openalexId) return undefined;
+        const r = await requestOaPdfTarget(s.doi ? { doi: s.doi } : { openalexId: s.openalexId! }, { token, signal: c.signal });
+        return r.kind === 'pdf' ? r.blob : undefined;
+      },
+      sha256,
       saveLocal: (id, pdf) => savePdf(userId, id, pdf).then(() => undefined),
       loadLocal: (id) => loadPdf(userId, id),
       drive: conn.drive
@@ -102,13 +121,19 @@ export function PdfAcquirePanel({ project, materials, picked }: { project: Proje
       onProgress: (done, t) => setRun({ running: true, done, total: t }),
     });
     ctrl.current = null;
-    const head = `원문 등록 ${res.saved}건 · Drive 업로드 ${res.uploaded}건${res.failed ? ` · 실패 ${res.failed}건 (실패한 단계만 다시 시도 가능)` : ''}`;
+    const head = `원문 등록 ${res.saved}건 · Drive 업로드 ${res.uploaded}건${res.searched ? ` · 제목 검색 ${res.searched}건` : ''}${res.failed ? ` · 실패 ${res.failed}건 (실패한 단계만 다시 시도 가능)` : ''}`;
     setRun((r) => ({
       running: false,
       done: r.done,
       total: r.total,
-      message: res.completed ? `원문 확보를 마쳤습니다: ${head}.` : res.reason === 'save_failed' ? SAVE_STOP : `중단했습니다: ${head}. 다시 실행하면 남은 자료만 처리합니다.`,
-      tone: res.completed ? (res.failed ? 'info' : 'success') : res.reason === 'save_failed' ? 'error' : 'info',
+      message: res.completed
+        ? `원문 확보를 마쳤습니다: ${head}.`
+        : res.reason === 'save_failed'
+          ? SAVE_STOP
+          : res.reason === 'budget'
+            ? `${res.message} 지금까지 결과는 저장했습니다 (${head}). 한도가 풀린 뒤 다시 실행하면 남은 자료만 처리합니다.`
+            : `중단했습니다: ${head}. 다시 실행하면 남은 자료만 처리합니다.`,
+      tone: res.completed ? (res.failed ? 'info' : 'success') : res.reason === 'save_failed' || res.reason === 'budget' ? 'error' : 'info',
     }));
     dispatch({ type: 'log', event: { projectId: project.id, kind: '자료', text: `PDF 원문 확보: ${head}${res.completed ? '' : ' (중간에 멈춤)'}` } });
   }
@@ -189,7 +214,7 @@ export function PdfAcquirePanel({ project, materials, picked }: { project: Proje
                     <tr key={m.id}>
                       <td className="cell-title">
                         {m.title}
-                        <div className="muted small">{doi ? `DOI ${doi}` : 'DOI 없음 — 직접 등록'}</div>
+                        <div className="muted small">{doi ? `DOI ${doi}` : s?.lookup === 'title' && (s.doi || s.openalexId) ? `DOI 없음 — 제목 검색으로 찾음: ${s.doi ? `DOI ${s.doi}` : `OpenAlex ${s.openalexId}`} (서지정보는 그대로)` : 'DOI 없음 — 제목·저자·연도로 검색'}</div>
                       </td>
                       <td className="small">
                         <span className={st === '확보 완료' ? 'ok-tag' : st === '자동 탐색 가능' ? 'chip' : 'warn-tag'}>{st}</span>
@@ -198,6 +223,19 @@ export function PdfAcquirePanel({ project, materials, picked }: { project: Proje
                         {s?.status === 'saved' && (s.driveFileId ? <div className="ok-tag">Drive 저장됨</div> : <div className="warn-tag">Drive 미업로드</div>)}
                         {(s?.message || s?.extractMessage || s?.driveMessage) && <div className="muted">{[s.message, s.extractMessage, s.driveMessage].filter(Boolean).join(' · ')}</div>}
                         {m.fulltext && !s && <div className="muted">직접 등록한 원문 (변경 안 함)</div>}
+                        {s?.lookup === 'title' && s.searchResult !== 'clear' && !!s.candidates?.length && (
+                          <details>
+                            <summary>확인할 후보 {s.candidates.length}건</summary>
+                            <ul className="cand-list">
+                              {s.candidates.map((c) => (
+                                <li key={c.openalexId}>
+                                  {c.title}
+                                  {c.year ? ` (${c.year})` : ''} {c.doi ? <a href={`https://doi.org/${c.doi}`} target="_blank" rel="noopener noreferrer">DOI</a> : <a href={`https://openalex.org/${c.openalexId}`} target="_blank" rel="noopener noreferrer">OpenAlex</a>}
+                                </li>
+                              ))}
+                            </ul>
+                          </details>
+                        )}
                       </td>
                       <td className="small">
                         {s?.provider === 'openalex' ? 'OpenAlex' : '-'}
@@ -236,7 +274,8 @@ export function PdfAcquirePanel({ project, materials, picked }: { project: Proje
             <li>공개 원문 탐색 {plan.todo.length}건 (같은 DOI 자료 {plan.duplicate.length}건은 함께 처리) · Drive 업로드만 다시 {plan.driveRetry.length}건</li>
             <li>건너뜀: 원문 보유 {plan.hasFulltext.length - plan.driveRetry.length}건 · DOI 없음 {plan.noDoi.length}건 · 확인 완료(미확인·접근 제한·불일치) {plan.checked.length}건</li>
             <li>{conn.drive ? `Google Drive '${folderName(project)}/${PROJECT_SUBFOLDERS.materials}' 폴더에 새 파일로 올립니다 (같은 자료·같은 파일은 다시 올리지 않음).` : 'Google Drive 미연결 — 원문만 앱에 저장합니다.'}</li>
-            <li>AI를 부르지 않습니다. OpenAlex 단건 조회는 무료이며, 공개 위치에서만 받습니다.</li>
+            <li>DOI 없는 자료 제목 검색 {plan.titleTodo.length}건 (새 검색 {searches}건 · 이전 결과 재사용 {plan.titleTodo.length - searches}건). 저자·발행연도까지 맞는 후보가 하나일 때만 받고, 여러 건·정보 부족·불일치는 연구자 확인으로 남깁니다. 찾은 DOI는 서지정보에 넣지 않고 따로 기록합니다.</li>
+            <li>AI를 부르지 않습니다. OpenAlex 단건 조회는 무료, 제목 검색은 키 없는 무료 일일 예산(하루 약 100건, UTC 자정 초기화) 안에서만 하고 한도를 넘으면 멈춥니다. 공개 위치에서만 받습니다.</li>
             <li className="muted">{STOP_COST}</li>
           </ul>
         </Modal>

@@ -23,14 +23,21 @@ export interface OaMeta {
 }
 export type OaResponse =
   | { kind: 'pdf'; blob: Blob; meta: OaMeta }
-  | { kind: 'result'; status: 'not_found' | 'restricted' | 'error'; message: string; meta: Partial<OaMeta>; retryAfter?: number };
+  | { kind: 'result'; status: 'not_found' | 'restricted' | 'error' | 'budget'; message: string; meta: Partial<OaMeta>; retryAfter?: number };
 
 /** /api/oa-pdf 호출 (fetch·토큰은 바꿔 끼울 수 있음 — 테스트용) */
 export async function requestOaPdf(doi: string, o: { token: string; signal?: AbortSignal; fetch?: typeof fetch }): Promise<OaResponse> {
+  return requestOaPdfTarget({ doi }, o);
+}
+
+/** DOI 또는 OpenAlex 작업 ID로 요청 (둘 중 하나만 보냄) */
+export async function requestOaPdfTarget(target: { doi?: string; openalexId?: string }, o: { token: string; signal?: AbortSignal; fetch?: typeof fetch }): Promise<OaResponse> {
+  const doi = target.doi ?? '';
+  const payload = target.doi ? { doi: target.doi } : { openalexId: target.openalexId };
   const f = o.fetch ?? fetch;
   let res: Response;
   try {
-    res = await f('/api/oa-pdf', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${o.token}` }, body: JSON.stringify({ doi }), signal: o.signal });
+    res = await f('/api/oa-pdf', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${o.token}` }, body: JSON.stringify(payload), signal: o.signal });
   } catch {
     return { kind: 'result', status: 'error', message: o.signal?.aborted ? '중단했습니다.' : '서버에 연결하지 못했습니다.', meta: { doi } };
   }
@@ -54,7 +61,7 @@ export async function requestOaPdf(doi: string, o: { token: string; signal?: Abo
     const retry = Number(res.headers.get('retry-after'));
     return { kind: 'result', status: 'error', message: String(body.error ?? `서버 오류 (${res.status})`), meta: { doi }, ...(Number.isFinite(retry) && retry > 0 ? { retryAfter: retry } : {}) };
   }
-  const status = body.status === 'not_found' || body.status === 'restricted' ? body.status : 'error';
+  const status = body.status === 'not_found' || body.status === 'restricted' || body.status === 'budget' ? body.status : 'error';
   return {
     kind: 'result',
     status,
@@ -149,6 +156,8 @@ export interface OaCheckDeps {
 }
 
 export interface OaCheckResult {
+  /** OpenAlex 오늘 무료 한도를 넘음 (기록하지 않고 멈춤) */
+  budget?: string;
   sources: Map<string, PdfSource>;
   /** 일치 확인된 PDF (다음 단계에서 원문 저장·Drive 업로드) */
   pdfs: Map<string, Blob>;
@@ -184,9 +193,10 @@ export async function checkOaPdfs(ms: Material[], plan: Pick<PdfPlan, 'todo' | '
       res = { kind: 'result', status: 'error', message: e instanceof Error ? e.message : String(e), meta: { doi: t.doi } };
     }
     if (deps.signal?.aborted && res.kind === 'result' && res.status === 'error') return { sources, pdfs, stopped: true };
+    if (res.kind === 'result' && res.status === 'budget') return { sources, pdfs, stopped: true, budget: res.message };
     if (res.kind === 'result') {
       for (const m of group)
-        record(m.id, withPdfSource(m, { status: res.status, provider: 'openalex', doi: t.doi, pdfUrl: res.meta.pdfUrl, landingUrl: res.meta.landingUrl, oaStatus: res.meta.oaStatus, message: res.message || undefined, match: undefined }, now()));
+        record(m.id, withPdfSource(m, { status: res.status as Exclude<typeof res.status, 'budget'>, provider: 'openalex', doi: t.doi, pdfUrl: res.meta.pdfUrl, landingUrl: res.meta.landingUrl, oaStatus: res.meta.oaStatus, message: res.message || undefined, match: undefined }, now()));
       continue;
     }
     let pages: string[] = [];

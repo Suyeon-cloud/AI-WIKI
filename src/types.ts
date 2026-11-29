@@ -123,6 +123,15 @@ export type PdfProvider = (typeof PDF_PROVIDERS)[number];
 /** 원문 일치 확인: DOI 일치 · 제목 일치 · 확인 필요 · 불일치 */
 export const PDF_MATCHES = ['doi', 'title', 'review', 'mismatch'] as const;
 export type PdfMatch = (typeof PDF_MATCHES)[number];
+/** 제목 검색 결과: 명확히 1건 · 동명 논문 등 여러 건 · 정보 부족 · 불일치 · 후보 없음 */
+export const PDF_SEARCH_RESULTS = ['clear', 'multiple', 'insufficient', 'mismatch', 'none'] as const;
+export type PdfSearchResult = (typeof PDF_SEARCH_RESULTS)[number];
+export interface PdfCandidate {
+  openalexId: string;
+  doi?: string;
+  title: string;
+  year?: number;
+}
 /** 공개 원문 탐색·저장 기록 (원문 텍스트는 fulltext, PDF 파일은 연구자 Drive에 보관) */
 export interface PdfSource {
   status: PdfStatus;
@@ -144,6 +153,13 @@ export interface PdfSource {
   extractMessage?: string;
   driveOk?: boolean; // Drive 업로드 성공 여부 (미연결이면 없음)
   driveMessage?: string;
+  // 제목 검색으로 찾은 경우 (서지정보는 바꾸지 않고 여기에만 기록)
+  lookup?: 'doi' | 'title';
+  openalexId?: string; // 찾은 OpenAlex 작업 ID
+  foundTitle?: string;
+  foundYear?: number;
+  searchResult?: PdfSearchResult;
+  candidates?: PdfCandidate[]; // 연구자 확인용 후보 (최대 5개)
 }
 
 export const TRIAGE_TIERS = ['핵심', '보조', '관련성 낮음', '판단 보류'] as const;

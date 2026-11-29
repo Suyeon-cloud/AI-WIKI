@@ -18,6 +18,8 @@ export const RATE = { windowMs: 10 * 60 * 1000, max: 60, concurrent: 2 };
 const BODY_LIMIT = 1024;
 const DOI_RE = /^10\.\d{4,9}\/[^\s"<>]{1,300}$/;
 const OPENALEX = 'https://api.openalex.org/works/doi:';
+const OPENALEX_WORK = 'https://api.openalex.org/works/';
+export const OA_ID_RE = /^W\d{1,12}$/;
 const headers = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
 const result = (body) => Response.json({ provider: 'openalex', ...body }, { headers });
 
@@ -60,9 +62,15 @@ export function createLimiter(rate = RATE, now = () => Date.now()) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-/** OpenAlex 단건 조회 (429는 Retry-After 5초 이하일 때만 최대 2번 재시도) */
-export async function lookupWork(doi, { fetch: f = fetch, wait = sleep } = {}) {
-  const url = OPENALEX + doi.split('/').map(encodeURIComponent).join('/') + '?select=id,doi,display_name,open_access,best_oa_location,locations';
+/** 429 본문의 reason (daily_budget이면 오늘 무료 한도 소진) */
+export async function rateReason(res) {
+  try { return String((await res.clone().json())?.reason ?? ''); } catch { return ''; }
+}
+
+/** OpenAlex 단건 조회 — DOI 또는 OpenAlex 작업 ID(W…). 단건 조회는 무료. 429는 Retry-After 5초 이하일 때만 최대 2번 재시도 */
+export async function lookupWork(key, { fetch: f = fetch, wait = sleep } = {}) {
+  const base = OA_ID_RE.test(key) ? OPENALEX_WORK + key : OPENALEX + key.split('/').map(encodeURIComponent).join('/');
+  const url = base + '?select=id,doi,display_name,open_access,best_oa_location,locations';
   for (let attempt = 0; ; attempt++) {
     let res;
     try {
@@ -71,12 +79,13 @@ export async function lookupWork(doi, { fetch: f = fetch, wait = sleep } = {}) {
       return { kind: 'error', message: 'OpenAlex에 연결하지 못했습니다.' };
     }
     if (res.status === 429) {
+      if ((await rateReason(res)) === 'daily_budget') return { kind: 'error', budget: true, message: 'OpenAlex 오늘 무료 사용 한도를 넘었습니다. UTC 자정(한국 시각 오전 9시) 이후 다시 시도하세요.' };
       const ra = Number(res.headers.get('retry-after'));
       const secs = Number.isFinite(ra) && ra >= 0 ? ra : 1;
       if (attempt < 2 && secs <= 5) { await wait(secs * 1000); continue; }
       return { kind: 'error', message: 'OpenAlex 요청 한도에 걸렸습니다. 잠시 후 다시 시도하세요.', retryAfter: Math.ceil(secs) };
     }
-    if (res.status === 404) return { kind: 'not_found', message: 'OpenAlex에 등록되지 않은 DOI입니다.' };
+    if (res.status === 404) return { kind: 'not_found', message: 'OpenAlex에 등록되지 않은 자료입니다.' };
     if (!res.ok) return { kind: 'error', message: `OpenAlex 응답 오류 (${res.status})` };
     try { return { kind: 'work', work: await res.json() }; } catch { return { kind: 'error', message: 'OpenAlex 응답을 읽지 못했습니다.' }; }
   }
@@ -138,20 +147,25 @@ export function createOaPdfHandler(env, deps = {}) {
       if (text.length > BODY_LIMIT) return jsonError(413, '요청이 너무 큽니다.');
       input = JSON.parse(text);
     } catch { return jsonError(400, '요청 형식을 확인해 주세요.'); }
-    // DOI만 받는다 (URL·기타 필드는 거부)
-    if (!input || typeof input !== 'object' || Object.keys(input).some((k) => k !== 'doi')) return jsonError(400, 'DOI만 보낼 수 있습니다.');
-    const doi = String(input.doi ?? '').trim().toLowerCase();
-    if (!DOI_RE.test(doi)) return jsonError(400, 'DOI 형식(10.xxxx/...)이 아닙니다.');
+    // DOI 또는 OpenAlex 작업 ID 하나만 받는다 (URL·기타 필드는 거부)
+    const keys = input && typeof input === 'object' ? Object.keys(input) : [];
+    if (keys.length !== 1 || !['doi', 'openalexId'].includes(keys[0])) return jsonError(400, 'DOI 또는 OpenAlex ID 하나만 보낼 수 있습니다.');
+    const oaId = keys[0] === 'openalexId' ? String(input.openalexId ?? '').trim() : '';
+    const doi = keys[0] === 'doi' ? String(input.doi ?? '').trim().toLowerCase() : '';
+    if (keys[0] === 'doi' && !DOI_RE.test(doi)) return jsonError(400, 'DOI 형식(10.xxxx/...)이 아닙니다.');
+    if (keys[0] === 'openalexId' && !OA_ID_RE.test(oaId)) return jsonError(400, 'OpenAlex ID 형식(W숫자)이 아닙니다.');
 
     const slot = limiter.take(auth.user.id);
     if (!slot.ok) return Response.json({ error: slot.reason }, { status: 429, headers: { ...headers, ...(slot.retryAfter ? { 'Retry-After': String(slot.retryAfter) } : {}) } });
     let streaming = false;
     try {
-      const found = await lookupWork(doi, { fetch: deps.fetch ?? fetch, wait: deps.wait });
-      if (found.kind !== 'work') return result({ status: found.kind === 'not_found' ? 'not_found' : 'error', doi, message: found.kind === 'not_found' ? 'OpenAlex에서 원문 미확인 (등록되지 않은 DOI)' : found.message, ...(found.retryAfter ? { retryAfter: found.retryAfter } : {}) });
+      const found = await lookupWork(doi || oaId, { fetch: deps.fetch ?? fetch, wait: deps.wait });
+      if (found.kind !== 'work') return result({ status: found.kind === 'not_found' ? 'not_found' : found.budget ? 'budget' : 'error', doi: doi || undefined, openalexId: oaId || undefined, message: found.kind === 'not_found' ? `OpenAlex에서 원문 미확인 (등록되지 않은 ${doi ? 'DOI' : 'ID'})` : found.message, ...(found.retryAfter ? { retryAfter: found.retryAfter } : {}) });
       const w = found.work;
+      const workDoi = typeof w?.doi === 'string' ? w.doi.replace(/^https?:\/\/(dx\.)?doi\.org\//i, '').toLowerCase() : '';
       const meta = {
-        doi,
+        doi: doi || (DOI_RE.test(workDoi) ? workDoi : undefined),
+        openalexId: typeof w?.id === 'string' ? w.id.replace(/^https?:\/\/openalex\.org\//, '') : oaId || undefined,
         title: typeof w?.display_name === 'string' ? w.display_name.slice(0, 500) : undefined,
         oaStatus: typeof w?.open_access?.oa_status === 'string' ? w.open_access.oa_status : undefined,
         landingUrl: httpsUrl(w?.best_oa_location?.landing_page_url) ?? httpsUrl(w?.primary_location?.landing_page_url) ?? httpsUrl(w?.open_access?.oa_url),

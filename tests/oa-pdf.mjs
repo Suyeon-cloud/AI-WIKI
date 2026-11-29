@@ -170,3 +170,37 @@ console.log('PASS: private / loopback / link-local / metadata / mapped IPv6 addr
   assert.equal((await post(h, { doi: '10.1234/abc' })).headers.get('content-type'), 'application/pdf', '스트림을 다 받으면 슬롯 반환');
   console.log('PASS: per-user rate and concurrency limits; slot released after the stream ends');
 }
+
+// ── OpenAlex ID로 받기 · 제목 검색 (/api/oa-search) ──
+{
+  const { createOaSearchHandler, toCandidates } = await import('../server/oa-search.mjs');
+  const urls = [];
+  const n = okNet({}, { openalex: (url) => { urls.push(url); return Response.json(work({ doi: null, id: 'https://openalex.org/W123' })); } });
+  const byId = await post(handlerFor(n), { openalexId: 'W123' });
+  const meta = JSON.parse(Buffer.from(byId.headers.get('x-oa-meta'), 'base64').toString());
+  assert.ok(byId.headers.get('content-type') === 'application/pdf' && urls[0].startsWith('https://api.openalex.org/works/W123?') && meta.openalexId === 'W123' && meta.doi === undefined, 'OpenAlex ID로 단건 조회 후 다운로드 (DOI 없는 작업)');
+  assert.equal((await post(handlerFor(n), { openalexId: 'W123', doi: '10.1234/abc' })).status, 400, 'DOI와 ID를 함께 보내면 거부');
+  assert.equal((await post(handlerFor(n), { openalexId: 'https://evil.example/W1' })).status, 400, 'ID 형식 아니면 거부 (URL 불가)');
+  console.log('PASS: download by OpenAlex work id (single lookup, free); only one of doi / openalexId accepted');
+
+  const seen = [];
+  const hit = (results, headers = {}) => async (url) => { seen.push(url); return Response.json({ results }, { headers }); };
+  const rows = [{ id: 'https://openalex.org/W1', doi: 'https://doi.org/10.1000/A', display_name: 'Paper A', publication_year: 2024, authorships: [{ author: { display_name: 'Minji Kim' } }], open_access: { is_oa: true }, best_oa_location: { pdf_url: 'https://x/a.pdf' } }, { id: 'bad', display_name: 'x' }];
+  const sh = (f, extra = {}) => createOaSearchHandler(env, { fetchUser, fetch: f, wait: async () => {}, ...extra });
+  const spost = (h, body, token = 'ok') => h(new Request('http://localhost/api/oa-search', { method: 'POST', headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) }, body: JSON.stringify(body) }));
+  assert.equal((await spost(sh(hit(rows)), { title: 'A long enough title' }, null)).status, 401);
+  assert.equal((await spost(sh(hit(rows)), { title: 'A long enough title', url: 'https://evil' })).status, 400, '제목·연도 외 필드 거부');
+  assert.equal((await spost(sh(hit(rows)), { title: 'short' })).status, 400, '너무 짧은 제목 거부');
+  assert.equal((await spost(sh(hit(rows)), { title: 'A long enough title', year: 'x' })).status, 400);
+  const ok = await (await spost(sh(hit(rows, { 'x-ratelimit-remaining': '0.087' })), { title: 'A long enough title', year: 2024 })).json();
+  assert.ok(ok.status === 'ok' && ok.candidates.length === 1 && ok.candidates[0].doi === '10.1000/a' && ok.candidates[0].authors[0] === 'Minji Kim' && ok.remaining === 0.087, '후보 정리 (형식 틀린 결과 제외, 남은 무료 예산 전달)');
+  const q = new URL(seen.at(-1));
+  assert.ok(q.origin === 'https://api.openalex.org' && q.searchParams.get('search.title') === 'A long enough title' && q.searchParams.get('select') && !q.searchParams.has('api_key') && q.searchParams.get('per_page') === '10', '공식 search.title · select · API 키 없음');
+  const budget = await (await spost(sh(async () => new Response(JSON.stringify({ reason: 'daily_budget' }), { status: 429 })), { title: 'A long enough title' })).json();
+  assert.ok(budget.status === 'budget' && /무료/.test(budget.message), '일일 무료 한도 초과 → budget');
+  let tries = 0;
+  const retry = await (await spost(sh(async () => (++tries < 2 ? new Response('{}', { status: 429, headers: { 'retry-after': '1' } }) : Response.json({ results: [] }))), { title: 'A long enough title' })).json();
+  assert.ok(retry.status === 'ok' && tries === 2, '초당 한도 429는 짧게 재시도');
+  assert.equal(toCandidates({ results: 'x' }).length, 0);
+  console.log('PASS: /api/oa-search — login, title/year only, search.title without API key, candidate cleanup, daily budget reported, short 429 retry');
+}

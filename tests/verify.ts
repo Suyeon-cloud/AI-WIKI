@@ -23,7 +23,8 @@ import type { TriageAi } from '../src/types';
 import { addedSincePicks, picksPatch, restorePicks } from '../src/lib/analysis-picks';
 import { materialDoi, normPdfSource, planPdfFetch, withPdfSource } from '../src/lib/pdf-source';
 import { checkOaPdfs, manualLinks, pdfDois, requestOaPdf, verifyPdfIdentity, type OaResponse } from '../src/lib/oa-pdf';
-import { acquireSummary, driveUploader, filterAcquire, planAcquire, runAcquire, type AcquireDeps } from '../src/lib/pdf-acquire';
+import { acquireState, acquireSummary, driveUploader, filterAcquire, planAcquire, runAcquire, type AcquireDeps } from '../src/lib/pdf-acquire';
+import { matchCandidates, requestOaSearch, titleSimilarity, type SearchResponse } from '../src/lib/oa-search';
 import { PDF_STATUS_LABEL } from '../src/lib/pdf-source';
 import { applySaveRecord, changedProjects, eventLabel, formatSave, MAX_EVENTS, parseSave, recordSaves, type SaveChange } from '../src/lib/project-history';
 import { SaveLoop } from '../src/lib/save-loop';
@@ -1826,8 +1827,8 @@ async function fulltextTests() {
   const back = [...store.values()].map((m) => normalizeMaterial(JSON.parse(JSON.stringify(m)))!);
   ok(back.every((m) => JSON.stringify(m.pdfSource) === JSON.stringify(store.get(m.id)!.pdfSource)), '확보 기록 저장·복원 (단계별 결과 포함)');
   const sm = acquireSummary(back);
-  ok(sm.total === 7 && sm.secured === 5 && sm.manual === 2 && sm.errors === 0 && Math.abs(sm.rate - 5 / 7) < 1e-9, `현황: 전체 7 · 확보 5 · 직접 등록 2 (접근 제한·DOI 없음) · 확보율 ${Math.round(sm.rate * 100)}%`);
-  eq(filterAcquire(back, '직접 등록 필요').map((m) => m.id), ['R', 'N'], '상태 필터');
+  ok(sm.total === 7 && sm.secured === 5 && sm.manual === 1 && sm.auto === 1 && sm.errors === 0 && Math.abs(sm.rate - 5 / 7) < 1e-9, `현황: 전체 7 · 확보 5 · 직접 등록 1 (접근 제한) · 자동 탐색 1 (DOI 없음 → 제목 검색) · 확보율 ${Math.round(sm.rate * 100)}%`);
+  eq([filterAcquire(back, '직접 등록 필요').map((m) => m.id), filterAcquire(back, '자동 탐색 가능').map((m) => m.id)], [['R'], ['N']], '상태 필터 (DOI 없는 자료는 제목 검색 전까지 자동 탐색 가능)');
 
   // Drive 미연결 → 원문만, 연결 후 업로드만
   reset([mk('X', 'Offline Paper', { bib: B('10.1000/offline') })]);
@@ -1863,6 +1864,117 @@ async function fulltextTests() {
   const noAuthor = verifyPdfIdentity(ay, '10.1000/ay', ['Author Year Check Paper Title\nJ. Park\nJournal 2019']);
   ok(noAuthor.match === 'review' && /저자·발행연도/.test(noAuthor.reason), '제목만 맞고 저자·연도가 다르면 확인 필요');
   eq(PDF_STATUS_LABEL.not_found, 'OpenAlex에서 원문 미확인', 'OpenAlex 404·미확인 표시');
+  }
+  {
+  section('17-20. DOI 없는 자료: 제목·저자·연도 검색 · 동명 논문 · 복수 후보 · 검색 실패 · 무료 한도 · 다른 기기 Drive 복구');
+  const mk = (id: string, title: string, bib: Record<string, unknown> = {}, extra: Record<string, unknown> = {}) =>
+    normalizeMaterial({ id, title, sourceType: 'PDF', createdAt: '2026-11-01T00:00:00.000Z', projectId: 'PA', ...(Object.keys(bib).length ? { bib: { type: 'journal', author: '', year: '', publisher: '', ...bib } } : {}), ...extra })!;
+  const cand = (id: string, title: string, year?: number, authors: string[] = [], doi?: string, pdf = true) => ({ openalexId: id, title, ...(year ? { year } : {}), authors, ...(doi ? { doi } : {}), isOa: pdf, hasPdf: pdf });
+  const T = 'AI Media Curation for Korean Chinese Culture Education';
+  const withMeta = mk('t1', T, { year: '2024', author: 'Kim, Minji', authors: ['Kim, Minji'] });
+  eq(matchCandidates(withMeta, [cand('W1', T, 2024, ['Minji Kim'])]).result, 'clear', '제목·연도·저자 일치 1건 → 명확');
+  eq(matchCandidates(withMeta, [cand('W1', T.toLowerCase() + '.', 2024)]).result, 'clear', '대소문자·문장부호 차이는 같은 제목 (연도로 확인)');
+  const homonym = matchCandidates(withMeta, [cand('W1', T, 2019, ['Lee Park']), cand('W2', T, 2024, ['Minji Kim'])]);
+  ok(homonym.result === 'clear' && homonym.pick!.openalexId === 'W2', '동명 논문: 연도·저자로 하나를 가려냄');
+  const multi = matchCandidates(withMeta, [cand('W1', T, 2024, ['Minji Kim']), cand('W2', T, 2024, ['Kim Minji', 'Other'])]);
+  ok(multi.result === 'multiple' && multi.shown.length === 2 && !multi.pick, '같은 제목·연도·저자가 여러 건 → 연구자 확인 (자동 처리 안 함)');
+  eq(matchCandidates(mk('t2', T), [cand('W1', T, 2024)]).result, 'insufficient', '자료에 저자·연도가 없으면 정보 부족 → 연구자 확인');
+  eq(matchCandidates(withMeta, [cand('W1', T, 2020, ['Somebody Else'])]).result, 'mismatch', '제목만 같고 연도·저자가 다르면 불일치');
+  eq(matchCandidates(withMeta, [cand('W1', 'AI Media Curation for Japanese Language Education', 2024, ['Minji Kim'])]).result, 'mismatch', '비슷하지만 다른 제목은 불일치');
+  eq(matchCandidates(withMeta, [cand('W1', 'Completely Unrelated Chemistry Study', 2024)]).result, 'none', '후보 없음');
+  ok(titleSimilarity(T, T) === 1 && titleSimilarity(T, 'xyz') < 0.2, '제목 유사도');
+  const sr = await requestOaSearch({ title: T, year: 2024 }, { token: 't', fetch: (async (_u: string, o: RequestInit) => { ok(Object.keys(JSON.parse(String(o.body))).join() === 'title,year', '검색 요청은 제목·연도만'); return Response.json({ status: 'ok', candidates: [cand('W1', T, 2024)], remaining: 0.05 }); }) as unknown as typeof fetch });
+  ok(sr.kind === 'ok' && sr.candidates.length === 1 && sr.remaining === 0.05, '검색 응답 읽기');
+  const sb = await requestOaSearch({ title: T }, { token: 't', fetch: (async () => Response.json({ status: 'budget', message: '무료 한도' })) as unknown as typeof fetch });
+  ok(sb.kind === 'budget', '무료 한도 응답');
+
+  // 엔진: 제목 검색 단계
+  const ft = { hash: 'mine', fileName: 'mine.pdf', pages: 3, chars: 900, sections: 2, savedAt: '2026-10-01T00:00:00.000Z', cloud: true };
+  let store = new Map<string, Material>();
+  const reset = (ms: Material[]) => (store = new Map(ms.map((m) => [m.id, m])));
+  const searches: string[] = [];
+  let results: Record<string, SearchResponse> = {};
+  const hex = (s: string) => [...s].map((c) => c.charCodeAt(0).toString(16).padStart(2, '0')).join('').padEnd(64, '0').slice(0, 64);
+  const local = new Map<string, Blob>();
+  const uploaded: string[] = [];
+  const deps = (o: { signal?: AbortSignal; refetchBody?: string | null } = {}): AcquireDeps => ({
+    get: (id) => store.get(id),
+    update: (id, patch) => store.set(id, normalizeMaterial(JSON.parse(JSON.stringify({ ...store.get(id)!, ...patch })))!),
+    check: async () => ({ sources: new Map(), pdfs: new Map(), stopped: false }),
+    search: async (q) => { searches.push(`${q.title}|${q.year ?? ''}`); return results[q.title] ?? { kind: 'ok', candidates: [] }; },
+    checkTarget: (m, target) =>
+      checkOaPdfs([m], { todo: [{ id: m.id, doi: target.doi ?? '' }], duplicate: [] }, {
+        request: async () => ({ kind: 'pdf', blob: new Blob([`%PDF-1.4 ${target.openalexId}`]), meta: { provider: 'openalex', doi: target.doi ?? '', pdfUrl: `https://repo.example.org/${target.openalexId}.pdf`, license: 'cc-by' } }),
+        readPages: async () => [target.doi ? `DOI: ${target.doi}` : `${m.title} Minji Kim 2024`],
+        sha256: async (b) => hex(await b.text()),
+        signal: o.signal,
+      }),
+    extract: async (m) => ({ hash: `h-${m.id}`, fileName: `${m.id}.pdf`, pages: 9, chars: 5000, sections: 4, savedAt: '2026-11-25T00:00:00.000Z', cloud: true }),
+    saveLocal: async (id, pdf) => { local.set(id, pdf); },
+    loadLocal: async (id) => local.get(id),
+    drive: async (m) => { uploaded.push(m.id); return `drive-file-for-${m.id}-000`; },
+    refetch: o.refetchBody === undefined ? undefined : async () => (o.refetchBody == null ? undefined : new Blob([o.refetchBody])),
+    sha256: async (b) => hex(await b.text()),
+    signal: o.signal,
+  });
+  const titleOnly = mk('A', T, { year: '2024', author: 'Kim, Minji', authors: ['Kim, Minji'] });
+  const sameTitle = mk('A2', T, { year: '2024', author: 'Kim, Minji', authors: ['Kim, Minji'] });
+  const multiM = mk('B', 'Two Candidates Paper Title Here', { year: '2023' });
+  const infoPoor = mk('C', 'Information Poor Paper Title');
+  const failing = mk('D', 'Search Failure Paper Title', { year: '2022' });
+  const owned = mk('E', 'Already Owned Paper Title', { year: '2021' }, { fulltext: ft });
+  reset([titleOnly, sameTitle, multiM, infoPoor, failing, owned]);
+  results = {
+    [T]: { kind: 'ok', candidates: [cand('W100', T, 2024, ['Minji Kim'], '10.5555/found')] },
+    'Two Candidates Paper Title Here': { kind: 'ok', candidates: [cand('W201', 'Two Candidates Paper Title Here', 2023), cand('W202', 'Two Candidates Paper Title Here', 2023)] },
+    'Information Poor Paper Title': { kind: 'ok', candidates: [cand('W301', 'Information Poor Paper Title', 2020)] },
+    'Search Failure Paper Title': { kind: 'error', message: 'OpenAlex 검색 오류 (500)' },
+  };
+  const plan1 = planAcquire([...store.values()], { driveOn: true });
+  eq(plan1.titleTodo.map((t) => t.id), ['A', 'A2', 'B', 'C', 'D'], '제목 검색 대상: DOI 없는 자료 (기존 원문 보유 자료 제외)');
+  ok(acquireState(titleOnly) === '자동 탐색 가능', 'DOI 없는 자료도 자동 탐색 가능으로 표시');
+  const r1 = await runAcquire(plan1, deps());
+  const S = (id: string) => store.get(id)!;
+  ok(r1.completed && searches.filter((s) => s.startsWith(T)).length === 1 && r1.searched === 4, '같은 제목·연도는 한 번만 검색 (5건 중 4번)');
+  ok(S('A').fulltext?.hash === 'h-A' && S('A').pdfSource!.status === 'saved' && S('A').pdfSource!.lookup === 'title' && S('A').pdfSource!.doi === '10.5555/found' && S('A').pdfSource!.openalexId === 'W100' && S('A').pdfSource!.match === 'doi', '명확한 1건: 받아서 검증·등록, 찾은 DOI·ID 별도 기록');
+  ok(S('A').bib?.doi === undefined && S('A').bib?.year === '2024', '서지정보는 바꾸지 않음 (DOI 덮어쓰기 없음)');
+  ok(S('A2').fulltext?.hash === 'h-A2' && S('A2').pdfSource!.searchResult === 'clear', '같은 제목 자료도 검색 결과 재사용으로 등록');
+  ok(S('B').pdfSource!.status === 'mismatch' && S('B').pdfSource!.match === 'review' && S('B').pdfSource!.searchResult === 'multiple' && S('B').pdfSource!.candidates!.length === 2 && !S('B').fulltext, '복수 후보 → 연구자 확인 (후보 보관)');
+  ok(S('C').pdfSource!.searchResult === 'insufficient' && /연구자 확인/.test(S('C').pdfSource!.message!), '정보 부족 → 연구자 확인');
+  ok(S('D').pdfSource!.status === 'error' && /검색 실패/.test(S('D').pdfSource!.message!), '검색 실패는 오류 (다시 시도 가능)');
+  ok(S('E').fulltext?.hash === 'mine' && !S('E').pdfSource, '기존 원문 보유 자료는 검색·변경 안 함');
+  const n0 = searches.length;
+  const plan2 = planAcquire([...store.values()], { driveOn: true });
+  eq(plan2.titleTodo.map((t) => t.id), ['D'], '다시 실행: 검색 실패만 다시 (확인 대상·완료는 제외)');
+  results['Search Failure Paper Title'] = { kind: 'ok', candidates: [] };
+  await runAcquire(plan2, deps());
+  ok(searches.length === n0 + 1 && S('D').pdfSource!.status === 'not_found' && S('D').pdfSource!.searchResult === 'none', '후보 없음 → OpenAlex에서 원문 미확인');
+  ok(planAcquire([...store.values()], { driveOn: true, retryChecked: true }).titleTodo.some((t) => t.id === 'B'), '연구자가 고르면 확인 대상도 다시 검색');
+  // 이전 검색 결과 재사용 (명확히 찾았지만 받기 전 중단 등)
+  const reuseM = mk('R', 'Reuse Search Paper Title', { year: '2024' }, { pdfSource: { status: 'error', lookup: 'title', searchResult: 'clear', openalexId: 'W900', checkedAt: '2026-11-20T00:00:00Z' } });
+  reset([reuseM]);
+  const n1 = searches.length;
+  const pr = planAcquire([reuseM], { driveOn: true });
+  ok(pr.titleTodo[0].reuse?.openalexId === 'W900', '명확히 찾은 결과가 있으면 다시 검색하지 않음');
+  await runAcquire(pr, deps());
+  ok(searches.length === n1 && S('R').fulltext?.hash === 'h-R' && S('R').pdfSource!.openalexId === 'W900', '저장된 검색 결과로 받기 (검색 호출 없음)');
+  // 무료 한도 초과
+  reset([mk('Q1', 'Budget One Paper Title', { year: '2024' }), mk('Q2', 'Budget Two Paper Title', { year: '2024' })]);
+  results = { 'Budget One Paper Title': { kind: 'budget', message: 'OpenAlex 오늘 무료 검색 한도를 넘었습니다.' } };
+  const rb = await runAcquire(planAcquire([...store.values()], { driveOn: true }), deps());
+  ok(!rb.completed && rb.reason === 'budget' && /무료/.test(rb.message!) && !S('Q1').pdfSource && !S('Q2').pdfSource && !searches.includes('Budget Two Paper Title|2024'), '무료 한도 초과 → 바로 멈춤, 기록 없이 다음 실행 때 재개');
+  // 다른 기기에서 Drive 업로드 재개
+  const pdfBody = '%PDF-1.4 W100';
+  const savedElsewhere = (id: string) => mk(id, `Saved Elsewhere ${id}`, { year: '2024' }, { fulltext: ft, pdfSource: { status: 'saved', lookup: 'title', openalexId: 'W100', sha256: hex(pdfBody), checkedAt: '2026-11-20T00:00:00Z' } });
+  reset([savedElsewhere('X1')]);
+  await runAcquire(planAcquire([...store.values()], { driveOn: true }), deps({ refetchBody: pdfBody }));
+  ok(S('X1').pdfSource!.driveFileId === 'drive-file-for-X1-000' && uploaded.includes('X1') && S('X1').fulltext?.hash === 'mine', '다른 기기: 같은 원문을 다시 받아 해시가 같으면 업로드 (원문은 그대로)');
+  reset([savedElsewhere('X2')]);
+  await runAcquire(planAcquire([...store.values()], { driveOn: true }), deps({ refetchBody: '%PDF-1.4 changed' }));
+  ok(!S('X2').pdfSource!.driveFileId && !uploaded.includes('X2') && /달라 올리지 않았습니다/.test(S('X2').pdfSource!.driveMessage!), '다시 받은 파일 해시가 다르면 올리지 않고 안내');
+  reset([savedElsewhere('X3')]);
+  await runAcquire(planAcquire([...store.values()], { driveOn: true }), deps({ refetchBody: null }));
+  ok(!S('X3').pdfSource!.driveFileId && /직접 올려/.test(S('X3').pdfSource!.driveMessage!), '다시 받지 못하면 수동 업로드 안내');
   }
   }
   const noLim = { ...aiA, limitations: undefined, citationCandidate: '' };

@@ -5,7 +5,7 @@
  * - 기존 원문(fulltext)과 분석 결과는 건드리지 않는다
  */
 import type { Material, PdfProvider, PdfSource, PdfStatus } from '../types';
-import { PDF_MATCHES, PDF_PROVIDERS, PDF_STATUSES } from '../types';
+import { PDF_MATCHES, PDF_PROVIDERS, PDF_SEARCH_RESULTS, PDF_STATUSES } from '../types';
 import { normalizeDoi } from './citation';
 
 export const PDF_STATUS_LABEL: Record<PdfStatus, string> = {
@@ -33,6 +33,20 @@ const httpUrl = (x: unknown) => {
   }
 };
 const DOI_RE = /^10\.\d{4,9}\/\S+$/;
+const OA_ID = /^W\d{1,12}$/;
+/** 연구자 확인용 후보 (형식이 맞는 것만, 최대 5개) */
+function normCandidates(xs: unknown[]): NonNullable<PdfSource['candidates']> {
+  return xs
+    .filter(isObj)
+    .filter((c) => typeof c.openalexId === 'string' && OA_ID.test(c.openalexId) && !!str(c.title))
+    .slice(0, 5)
+    .map((c) => ({
+      openalexId: c.openalexId as string,
+      ...(cleanDoi(str(c.doi)) ? { doi: cleanDoi(str(c.doi)) } : {}),
+      title: str(c.title)!,
+      ...(typeof c.year === 'number' && Number.isInteger(c.year) ? { year: c.year } : {}),
+    }));
+}
 
 /** 비교용 DOI (소문자, doi.org 주소·접두어 제거). 형식이 아니면 빈 문자열 */
 export function cleanDoi(s?: string): string {
@@ -81,6 +95,12 @@ export function normPdfSource(x: unknown): PdfSource | undefined {
     ...(str(x.extractMessage) ? { extractMessage: str(x.extractMessage) } : {}),
     ...(typeof x.driveOk === 'boolean' ? { driveOk: x.driveOk } : {}),
     ...(str(x.driveMessage) ? { driveMessage: str(x.driveMessage) } : {}),
+    ...(x.lookup === 'doi' || x.lookup === 'title' ? { lookup: x.lookup } : {}),
+    ...(typeof x.openalexId === 'string' && OA_ID.test(x.openalexId) ? { openalexId: x.openalexId } : {}),
+    ...(str(x.foundTitle) ? { foundTitle: str(x.foundTitle) } : {}),
+    ...(typeof x.foundYear === 'number' && Number.isInteger(x.foundYear) ? { foundYear: x.foundYear } : {}),
+    ...(PDF_SEARCH_RESULTS.find((v) => v === x.searchResult) ? { searchResult: x.searchResult as PdfSource['searchResult'] } : {}),
+    ...(Array.isArray(x.candidates) ? { candidates: normCandidates(x.candidates) } : {}),
   };
   return out;
 }
