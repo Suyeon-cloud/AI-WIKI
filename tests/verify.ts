@@ -35,16 +35,17 @@ import { matchBibQuery, matchRefType } from '../src/lib/bib-search';
 import { TranscriptError, buildTranscriptNote, dedupeCues, formatTime, groupSegments, parseVtt, pickTrack, ytdlpError, type YtInfo } from '../src/lib/yt-transcript';
 import { joinItems } from '../src/lib/pdf-text';
 import { editedKeys, isEmptyValue, latestEdited, normEdits, originalOf, revertEdit, setEdit, withEdits } from '../src/lib/analysis-edits';
-import { assessQuality, buildFullText, docHash, evidenceMarkdown, evidenceMatch, fixChapterLine, manualSelection, roleOf, sectionsInPages, structureWarnings, estimateTokens, fullTextMeta, queryTerms, sectionsBlock, selectSections, validDoc, verifyEvidence } from '../src/lib/fulltext';
+import { type FullTextDoc, assessQuality, buildFullText, docHash, evidenceMarkdown, evidenceMatch, fixChapterLine, manualSelection, roleOf, sectionsInPages, structureWarnings, estimateTokens, fullTextMeta, queryTerms, sectionsBlock, selectSections, validDoc, verifyEvidence } from '../src/lib/fulltext';
 import { DEFAULT_COST, costUsd, estimate, normCost, usageCost } from '../src/lib/ai-cost';
 import { thesisContext } from '../src/lib/prompts';
 import { PAPER_MAX_TOKENS, autoSectionIds, cacheHit, collectionRequest, compactBlock, finishPaper, paperCacheKey, paperRequest, writingEvidence } from '../src/lib/paper-analysis';
 import { planTranscriptEnrich, summarizeTranscript, transcriptPatch, type YtField } from '../src/lib/yt-enrich';
 import { buildThesisHwpx, thesisXml, zipStore, type ThesisDoc } from '../src/lib/hwpx';
 import sampleThesis from '../.claude/skills/hufs-thesis-writing/examples/sample-thesis.json';
-import type { Analysis, AppState, Bib, Material, Project, SynthesisDoc } from '../src/types';
+import type { Analysis, AppState, Bib, CompareCard, Material, Project, SynthesisDoc } from '../src/types';
 import { claimSupport, effectiveResult, emptyResult, newSynthesisDoc, normClaim, normCompare, normSynthesisDoc, orphanPaths, rehomeSyntheses, revertClaimEdit, setClaimEdit, synthesisCriteria, synthesisPath, synthesisState, trashProjectSyntheses } from '../src/lib/synthesis';
 import { createSynthesisStore, SynthesisConflictError } from '../src/lib/synthesis-store';
+import { effectiveCompare, parseCompareBatch, planCompare, runCompare, setCompareEdit } from '../src/lib/compare';
 import obsidianNote from './fixtures/obsidian-real-note.md';
 import v1Storage from './fixtures/v1-storage.json';
 
@@ -2096,6 +2097,87 @@ async function fulltextTests() {
   ok(plain.state.syntheses === undefined && plain.synthesisDocs === undefined && plain.state.aiOutputs.length === 0, '기존 데이터(종합 분석 없음)는 그대로 읽힘');
   ok(orphanPaths(['userA/synthesis/PS/a.json', 'userA/other.json'], [], []).join() === 'userA/synthesis/PS/a.json', '종합 분석 경로만 고아 판정 (원문 파일 제외)');
   ok((() => { try { synthesisPath('user/A', 'PS', 'x'); return false; } catch { return true; } })(), '경로에 쓸 수 없는 id는 거부');
+  }
+  {
+  section('17-22. 비교 카드 엔진: 기존 분석 재사용 · 근거 검증 · 정보 부족 · 수정본 보존 · 중단·재개 · 저장 실패');
+  const P = normalizeProject({ id: 'PC', name: '비교 프로젝트', topic: 'AI 미디어 큐레이션', keywords: ['AI'], defaultView: '가'.repeat(4100), createdAt: '2026-01-01T00:00:00.000Z' })!;
+  const ABS = '이 연구의 목적은 AI 미디어 큐레이션의 교육 효과를 검증하는 것이다. 대학생 120명을 대상으로 실험을 실시하였다. 그 결과 학습 몰입도가 유의하게 높아졌다.';
+  const cm = (id: string, extra: Record<string, unknown> = {}) => normalizeMaterial({ id, title: `비교 자료 ${id}`, sourceType: 'PDF', createdAt: '2026-11-01T00:00:00.000Z', projectId: 'PC', ...extra })!;
+  const withAnalysis = cm('ana', { abstract: ABS, analysis: { ...aiA, method: '준실험 설계', findings: '몰입도 향상', limitations: '표본이 한 대학에 한정' } });
+  const fullAna = cm('full', { analysis: { ...aiA, method: 'M', findings: 'F', limitations: 'L' }, compare: { fields: {}, edits: { purpose: { text: '연구자가 쓴 목적', at: '2026-11-20T00:00:00Z' }, subjects: { text: '연구자가 쓴 대상', at: '2026-11-20T00:00:00Z' } }, key: 'old', viewHash: 'v', at: '2026-11-20T00:00:00Z' } });
+  const poor = cm('poor');
+  const absOnly = cm('abs', { abstract: ABS });
+  const docText = '제1장 서론\n본 연구는 중국어 학습자의 문화 이해를 높이는 데 목적이 있다.\n제3장 연구 방법\n중국어 학습자 40명을 대상으로 사전·사후 검사를 하였다.\n제5장 결론\n분석 결과 문화 이해 점수가 향상되었다. 다만 표본 수가 적다는 한계가 있다.';
+  const docM = cm('doc', { fulltext: { hash: 'd1', fileName: 'd.pdf', pages: 30, chars: docText.length, sections: 3, savedAt: '2026-11-20T00:00:00.000Z', cloud: true } });
+  const doc: FullTextDoc = { ...buildFullText('doc', 'd.pdf', ['제1장 서론\n본 연구는 중국어 학습자의 문화 이해를 높이는 데 목적이 있다.', '제3장 연구 방법\n중국어 학습자 40명을 대상으로 사전·사후 검사를 하였다.', '제5장 결론\n분석 결과 문화 이해 점수가 향상되었다. 다만 표본 수가 적다는 한계가 있다.'], 3, new Date('2026-11-20T00:00:00Z')) };
+  const docs = new Map([['doc', doc]]);
+  const ms = [withAnalysis, fullAna, poor, absOnly, docM];
+  const plan = planCompare(ms, P, 'claude-haiku-5-5', DEFAULT_COST, docs);
+  eq(plan.batches.flat().map((b) => [b.id, b.need, b.sourceKind]), [['ana', ['purpose', 'subjects'], 'abstract'], ['abs', ['purpose', 'method', 'subjects', 'results', 'limitations'], 'abstract'], ['doc', ['purpose', 'method', 'subjects', 'results', 'limitations'], 'fulltext']], '기존 분석 항목은 재사용, 부족한 항목만 AI로 (초록·원문)');
+  ok(plan.local.get('full')!.fields.method!.basis === 'summary' && plan.local.get('full')!.edits!.purpose!.text === '연구자가 쓴 목적' && !plan.local.get('full')!.missing, '기존 분석 + 연구자 수정으로 다 채워지면 AI 호출 없음 (수정본 보존)');
+  eq(plan.local.get('poor')!.missing, ['purpose', 'method', 'subjects', 'results', 'limitations'], '근거 텍스트가 없으면 AI 없이 정보 부족');
+  ok(plan.estimate.calls === 1 && plan.estimate.inputTokens > 0 && plan.blocked === null, '묶음 1회 · 비용 추정');
+  // 가짜 응답
+  const F = (field: string, text: string, basis: string, quote = '', supports = '') => ({ field, text, basis, quote, section: '', supports });
+  const byId = new Map(ms.map((m) => [m.id, m]));
+  const parsed = parseCompareBatch({ results: [
+    { id: '0', fields: [F('purpose', '교육 효과 검증', 'stated', '이 연구의 목적은 AI 미디어 큐레이션의 교육 효과를 검증하는 것이다.', 'supports'), F('subjects', '대학생', 'stated', '대학생 300명을 대상으로 설문하였다.', 'supports'), F('method', '덮어쓰기 시도', 'stated', ABS.slice(0, 30), 'supports')] },
+    { id: '1', fields: [F('results', '몰입도 향상', 'stated', '그 결과 학습 몰입도가 유의하게 높아졌다.', ''), F('limitations', '표본이 작음', 'inferred', '', ''), F('method', '실험', 'inferred', '', ''), F('subjects', '', 'missing')] },
+    { id: '2', fields: [F('purpose', '문화 이해 향상', 'stated', '본 연구는 중국어 학습자의 문화 이해를 높이는 데 목적이 있다.', 'supports'), F('limitations', '표본 수 부족', 'stated', '다만 표본 수가 적다는 한계가 있다.', 'partial'), F('results', '점수 향상', 'stated', '지어낸 결과 문장입니다 효과가 매우 컸다.', 'supports')] },
+    { id: '9', fields: [] },
+  ] }, plan.batches[0], byId, P, 'claude-haiku-5-5', new Date('2026-11-29T00:00:00Z'));
+  const ca = parsed.cards.get('ana')!, cb = parsed.cards.get('abs')!, cd = parsed.cards.get('doc')!;
+  ok(ca.fields.purpose!.basis === 'stated' && ca.fields.purpose!.evidence[0].match === 'exact' && !ca.fields.purpose!.evidence[0].pages, '명시: 인용이 초록과 일치 (초록은 쪽 번호 없음)');
+  ok(ca.fields.subjects!.basis === 'inferred' && ca.fields.subjects!.evidence[0].match !== 'exact', '인용이 원문과 다르면 명시가 아니라 추론으로 낮춤');
+  ok(ca.fields.method!.text === '준실험 설계' && ca.fields.method!.from === 'analysis', '기존 분석 항목은 AI 응답으로 덮어쓰지 않음');
+  ok(cb.fields.results!.basis === 'stated' && cb.fields.results!.evidence[0].support === 'unchecked' && cb.fields.results!.evidence[0].match === 'exact', '문구 일치(exact)와 주장 뒷받침(미확인)을 따로 기록');
+  ok(!cb.fields.limitations && cb.missing!.includes('limitations') && cb.missing!.includes('subjects'), '근거 없는 한계는 만들지 않음 (정보 부족) · missing 응답은 정보 부족');
+  ok(cb.fields.method!.basis === 'inferred' && cb.fields.method!.evidence.length === 0, '방법은 추론 허용 (근거 없음으로 표시)');
+  ok(cd.fields.purpose!.evidence[0].pages === '1' && cd.fields.limitations!.evidence[0].pages === '3' && cd.fields.limitations!.evidence[0].support === 'partial', '원문 인용: 실제 위치에서 쪽 번호 (AI가 준 쪽 아님)');
+  ok(!cd.fields.results && cd.missing!.includes('results'), '원문에 없는 결과 인용은 버리고 정보 부족');
+  ok(parsed.failed.length === 0 && parsed.problems.some((x) => /알 수 없거나/.test(x)), '없는 id는 무시');
+  ok(parseCompareBatch(null, plan.batches[0], byId, P, 'm').failed.length === 3, '형식 오류 응답은 모두 다시 처리 대상');
+  // 저장·재사용·변경 감지
+  const store = new Map(ms.map((m) => [m.id, m]));
+  const save = (cards: Map<string, CompareCard>) => cards.forEach((c, id) => store.set(id, normalizeMaterial(JSON.parse(JSON.stringify({ ...store.get(id)!, compare: c })))!));
+  save(plan.local);
+  save(parsed.cards);
+  const saved = [...store.values()];
+  ok(saved.every((m) => !!m.compare), '카드 저장·복원');
+  const plan2 = planCompare(saved, P, 'claude-haiku-5-5', DEFAULT_COST, docs);
+  ok(plan2.batches.length === 0 && plan2.reused.length === 5 && plan2.estimate.calls === 0, '지문이 같으면 다시 부르지 않음 (5건 재사용)');
+  const changedAbs = normalizeMaterial({ ...store.get('abs')!, abstract: ABS + ' 추가 문장' })!;
+  ok(planCompare([changedAbs], P, 'claude-haiku-5-5', DEFAULT_COST, docs).batches.length === 1, '초록이 바뀌면 다시 생성 대상');
+  const edited = normalizeMaterial({ ...changedAbs, compare: setCompareEdit(changedAbs.compare!, 'results', '연구자가 고친 결과') })!;
+  const regen = parseCompareBatch({ results: [{ id: '0', fields: [F('purpose', '새 목적', 'inferred')] }] }, planCompare([edited], P, 'claude-haiku-5-5', DEFAULT_COST, docs).batches[0], new Map([['abs', edited]]), P, 'claude-haiku-5-5');
+  ok(regen.cards.get('abs')!.edits!.results!.text === '연구자가 고친 결과' && effectiveCompare(regen.cards.get('abs')).results.basis === 'researcher', '다시 만들어도 연구자 수정본 보존 · 화면은 수정본 우선');
+  eq(effectiveCompare(store.get('poor')!.compare).results, { text: '', basis: 'missing' }, '정보 부족 표시');
+  ok(setCompareEdit(edited.compare!, 'results', '').edits === undefined, '수정본 지우기');
+  // 종합 기준: 카드 생성은 기준을 바꾸지 않고, 연구자 수정만 반영
+  const before = synthesisCriteria(P, ms, 'claude-sonnet-5-5');
+  ok(synthesisCriteria(P, saved, 'claude-sonnet-5-5').key === before.key, '카드 생성만으로는 종합 분석 기준이 바뀌지 않음');
+  const afterEdit = synthesisCriteria(P, saved.map((m) => (m.id === 'abs' ? normalizeMaterial({ ...m, compare: setCompareEdit(m.compare!, 'purpose', '연구자 수정') })! : m)), 'claude-sonnet-5-5');
+  eq(synthesisState({ criteriaKey: before.key, criteriaParts: before.parts }, afterEdit).changed, ['원문·개별 분석'], '연구자의 카드 수정은 기준 변경으로 감지');
+  // 실행: 중단·재개·저장 실패·오류·관점 차단
+  const many = Array.from({ length: 12 }, (_, i) => cm(`x${i}`, { abstract: ABS + i }));
+  const pm = planCompare(many, P, 'claude-haiku-5-5', DEFAULT_COST, new Map());
+  ok(pm.batches.length === 2 && pm.batches[0].length === 8, '묶음 8건 제한 (12건 → 8+4)');
+  const okGen: TriageGenerate = async (q) => ({ data: { results: Array.from({ length: (q.content.match(/<자료 id="/g) ?? []).length }, (_, i) => ({ id: String(i), fields: [F('purpose', '목적', 'stated', '이 연구의 목적은 AI 미디어 큐레이션의 교육 효과를 검증하는 것이다.', 'supports')] })) }, model: 'claude-haiku-5-5' });
+  const st = new Map(many.map((m) => [m.id, m]));
+  const ac = new AbortController();
+  const r1 = await runCompare(P, pm, many, { model: 'claude-haiku-5-5', generate: okGen, signal: ac.signal, onBatch: (cards) => { cards.forEach((c, id) => st.set(id, { ...st.get(id)!, compare: c })); ac.abort(); } });
+  ok(!r1.completed && r1.reason === 'stopped' && r1.doneBatches === 1 && [...st.values()].filter((m) => m.compare).length === 8, '중단: 끝난 묶음(8건)은 저장, 나머지는 멈춤');
+  const pr = planCompare([...st.values()], P, 'claude-haiku-5-5', DEFAULT_COST, new Map());
+  ok(pr.reused.length === 8 && pr.batches.flat().length === 4, '재개: 남은 4건만');
+  let blocked = false;
+  const r2 = await runCompare(P, pm, many, { model: 'claude-haiku-5-5', generate: okGen, blocked: () => blocked, onBatch: () => { blocked = true; } });
+  ok(!r2.completed && r2.reason === 'save_failed' && r2.doneBatches === 1, '서버 저장 실패: 다음 묶음으로 넘어가지 않음');
+  const r3 = await runCompare(P, pm, many, { model: 'claude-haiku-5-5', generate: async () => { throw new Error('API 오류'); }, onBatch: () => undefined });
+  ok(!r3.completed && r3.reason === 'error' && r3.message === 'API 오류', 'AI 오류는 멈추고 이유 전달');
+  let called = 0;
+  const r4 = await runCompare({ ...P, defaultView: '짧음' }, pm, many, { model: 'claude-haiku-5-5', generate: async (q) => { called++; return okGen(q); }, onBatch: () => undefined });
+  ok(!r4.completed && r4.reason === 'blocked' && called === 0 && planCompare(many, { ...P, defaultView: '' }, 'claude-haiku-5-5', DEFAULT_COST, new Map()).blocked !== null, '저장된 기본 관점 4,000자 미달이면 호출 없이 차단');
+  ok(normalizeMaterial({ ...cm('bad'), compare: { fields: { results: { text: '근거 없는 명시', from: 'ai', basis: 'stated', evidence: [] } }, key: 'k', viewHash: 'v', at: '2026-11-20T00:00:00Z' } })!.compare!.fields.results!.basis === 'inferred', '저장 데이터에서도 인용 확인 없는 "명시"는 추론으로');
   }
   }
   const noLim = { ...aiA, limitations: undefined, citationCandidate: '' };

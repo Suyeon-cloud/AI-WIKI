@@ -403,9 +403,15 @@ export interface EvidenceRef {
   checkedBy?: 'ai' | 'researcher';
 }
 
+/** 항목 근거 성격: 논문에 명시(인용 확인) · 기존 개별 분석 요약 · AI 추론 */
+export type CompareBasis = 'stated' | 'summary' | 'inferred';
 /** 비교 카드: 항목별 값과 근거. 기존 개별 분석에서 가져온 값과 AI가 보충한 값을 구분 */
 export interface CompareCard {
-  fields: Partial<Record<CompareField, { text: string; from: 'analysis' | 'ai' | 'researcher'; evidence: EvidenceRef[] }>>;
+  fields: Partial<Record<CompareField, { text: string; from: 'analysis' | 'ai' | 'researcher'; basis: CompareBasis; evidence: EvidenceRef[] }>>;
+  /** 자료에서 확인할 수 없어 비워 둔 항목 (정보 부족 — 지어내지 않음) */
+  missing?: CompareField[];
+  /** 연구자 수정본 (항목별, AI·분석 원본은 그대로) */
+  edits?: Partial<Record<CompareField, { text: string; at: string }>>;
   /** 재사용 지문 (자료 내용·분석 수정본·원문·관점·모델·버전) */
   key: string;
   viewHash: string;

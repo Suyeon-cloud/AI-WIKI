@@ -15,6 +15,7 @@ import {
   type AppState,
   type Claim,
   type ClaimEdit,
+  type CompareBasis,
   type CompareCard,
   type CriteriaParts,
   type EvidenceRef,
@@ -29,6 +30,7 @@ import { textHash } from './fulltext';
 import { withEdits } from './analysis-edits';
 import { viewHash } from './base-view';
 import { effectiveTriage } from './triage';
+import { compareEditsSig } from './compare';
 
 export const SYNTHESIS_PROMPT_VERSION = 1;
 export const SAFE_ID = /^[A-Za-z0-9_-]{1,80}$/;
@@ -66,9 +68,17 @@ export function normCompare(x: unknown): CompareCard | undefined {
   for (const k of COMPARE_FIELDS) {
     const f = (x.fields as Record<string, unknown>)[k];
     if (!isObj(f) || !str(f.text)) continue;
-    fields[k] = { text: str(f.text, 2000)!, from: f.from === 'ai' || f.from === 'researcher' ? f.from : 'analysis', evidence: evidenceList(f.evidence) };
+    const from = f.from === 'ai' || f.from === 'researcher' ? f.from : 'analysis';
+    const evidence = evidenceList(f.evidence);
+    let basis: CompareBasis = f.basis === 'stated' || f.basis === 'summary' || f.basis === 'inferred' ? f.basis : from === 'analysis' ? 'summary' : 'inferred';
+    // '논문에 명시'는 원문·초록에서 확인된 인용이 있을 때만
+    if (basis === 'stated' && !evidence.some((e) => e.match === 'exact')) basis = 'inferred';
+    fields[k] = { text: str(f.text, 2000)!, from, basis, evidence };
   }
-  return { fields, key: x.key, viewHash: x.viewHash, ...(str(x.model, 80) ? { model: str(x.model, 80) } : {}), at: iso(x.at)! };
+  const missing = Array.isArray(x.missing) ? COMPARE_FIELDS.filter((k) => (x.missing as unknown[]).includes(k) && !fields[k]) : [];
+  const edits: NonNullable<CompareCard['edits']> = {};
+  if (isObj(x.edits)) for (const k of COMPARE_FIELDS) { const e = (x.edits as Record<string, unknown>)[k]; if (isObj(e) && str(e.text) && iso(e.at)) edits[k] = { text: str(e.text, 2000)!, at: iso(e.at)! }; }
+  return { fields, ...(missing.length ? { missing } : {}), ...(Object.keys(edits).length ? { edits } : {}), key: x.key, viewHash: x.viewHash, ...(str(x.model, 80) ? { model: str(x.model, 80) } : {}), at: iso(x.at)! };
 }
 
 export function normClaim(x: unknown, allowed?: Set<string>): Claim | undefined {
@@ -193,7 +203,7 @@ export function synthesisCriteria(p: Project, targets: Material[], model: string
     targets: textHash(ms.map((m) => m.id).join(',')),
     view: viewHash(p.defaultView),
     topics: textHash(JSON.stringify([p.triageTopics ?? [], ms.map((m) => { const e = effectiveTriage(m); return e ? [m.id, e.tier, e.topics] : [m.id]; })])),
-    sources: textHash(JSON.stringify(ms.map((m) => [m.id, m.title, m.abstract ? textHash(m.abstract) : '', m.fulltext?.hash ?? '', analysisSig(m), m.compare?.key ?? '']))),
+    sources: textHash(JSON.stringify(ms.map((m) => [m.id, m.title, m.abstract ? textHash(m.abstract) : '', m.fulltext?.hash ?? '', analysisSig(m), compareEditsSig(m)]))),
     engine: textHash(JSON.stringify([model, promptVersion])),
   };
   return { key: textHash(JSON.stringify(parts)), parts };
