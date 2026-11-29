@@ -46,7 +46,7 @@ import type { Analysis, AppState, Bib, CompareCard, Material, Project, Synthesis
 import { claimSupport, effectiveResult, emptyResult, newSynthesisDoc, normClaim, normCompare, normSynthesisDoc, orphanPaths, rehomeSyntheses, revertClaimEdit, setClaimEdit, synthesisCriteria, synthesisPath, synthesisState, trashProjectSyntheses } from '../src/lib/synthesis';
 import { createSynthesisStore, SynthesisConflictError } from '../src/lib/synthesis-store';
 import { effectiveCompare, parseCompareBatch, planCompare, runCompare, setCompareEdit } from '../src/lib/compare';
-import { GROUP_MAX, coverageOf, groupByTopic, materialBlock, planSynthesis, runSynthesis, verifyClaims } from '../src/lib/synthesize';
+import { FINAL_INPUT_TOKENS, GROUP_MAX, coverageOf, finalContent, fitFinalContent, groupByTopic, materialBlock, planSynthesis, runSynthesis, verifyClaims } from '../src/lib/synthesize';
 import obsidianNote from './fixtures/obsidian-real-note.md';
 import v1Storage from './fixtures/v1-storage.json';
 
@@ -2057,6 +2057,13 @@ async function fulltextTests() {
   ok((await store.load('userA', { ...r2.meta, projectId: 'OTHER' })) === undefined, '다른 프로젝트 목록으로는 읽지 않음');
   L.map.set('userA:syn1', { ...(L.map.get('userA:syn1') as object), result: emptyResult() });
   ok((await store.load('userA', r2.meta))?.edits.c1.text === '수정', '이 기기 본문이 손상되면 클라우드 본문으로 복구');
+  {
+    // 백업: 이 기기에 없는 본문은 클라우드에서 받아 담고, 어디에도 없으면 missing으로 알림
+    const Lb = mkLocal();
+    const fresh = createSynthesisStore({ local: Lb.api, cloud: C.api });
+    const got = await fresh.collect('userA', [r2.meta, { ...r2.meta, id: 'ghost', storagePath: 'userA/synthesis/PS/ghost.json' }]);
+    ok(got.length === 1 && got[0].edits.c1.text === '수정' && got.missing?.[0] === 'ghost', '백업 모으기: 클라우드에만 있는 본문 포함 · 없는 본문은 누락으로 보고');
+  }
   // 클라우드 실패 → 재시도
   C.failNextUpload();
   const r3 = await store.save('userA', { ...docAi, id: 'syn2' }, 0);
@@ -2276,8 +2283,20 @@ async function fulltextTests() {
   const mem = new Map<string, unknown>();
   const sstore = createSynthesisStore({ local: { get: async (k) => mem.get(k), put: async (k, v) => { mem.set(k, JSON.parse(JSON.stringify(v))); }, del: async (k) => { mem.delete(k); } } });
   let expected = 0;
-  const viaStore = await runSynthesis(P, targets, doc0, { generate: gen(), save: async (d) => { const s = await sstore.save('userY', d, expected); expected = s.doc.revision; return s.doc; }, docs, cost: DEFAULT_COST });
+  const metasSeen: Awaited<ReturnType<typeof sstore.save>>["meta"][] = [];
+  const viaStore = await runSynthesis(P, targets, doc0, { generate: gen(), save: async (d) => { const s = await sstore.save('userY', d, expected); expected = s.doc.revision; metasSeen.push(s.meta); return s.doc; }, docs, cost: DEFAULT_COST });
   ok(viaStore.completed && viaStore.doc.revision === 4 && normSynthesisDoc(mem.get('userY:synA'))!.result.overview.length === 1, '기존 저장소로 단계마다 판 번호를 올려 저장');
+  ok(metasSeen.length === 4 &&(await Promise.all(metasSeen.slice(-1).concat(metasSeen.slice(0, 1)).map((m) => sstore.load('userY', m)))).map((d) => d?.revision).join() === '4,', '엔진이 저장한 본문(중간·최종)을 목록 지문으로 다시 불러옴 · 옛 판 지문은 거부');
+  {
+    const fitted = fitFinalContent(P, viaStore.doc);
+    ok(fitted && fitted.perSection === Infinity && fitted.tokens <= FINAL_INPUT_TOKENS, '최종 종합 입력: 한도 안이면 그대로');
+    const many = { ...viaStore.doc, topicResults: viaStore.doc.topicResults.map((t) => ({ ...t, result: { ...t.result, commonalities: Array.from({ length: 30 }, (_, i) => ({ id: `${t.topic}-x${i}`, text: '가'.repeat(300), kind: 'inference' as const, evidence: [] })) } })) };
+    const fullTokens = fitFinalContent(P, many, 1e9)!.tokens;
+    const tight = fitFinalContent(P, many, fullTokens - 1);
+    ok(tight !== null && tight.perSection < Infinity && tight.tokens < fullTokens && finalContent(P, many).length > tight.content.length, `한도를 넘으면 주제별 주장 수를 줄여 맞춤 (영역당 ${tight?.perSection}개)`);
+    ok(fitFinalContent(P, many, 10) === null, '1개씩으로도 넘으면 보내지 않음 (null)');
+    ok(/분류: 핵심 · 주제: 이미지, 영상/.test(materialBlock(A)) && /분류: 핵심 · 주제: 이미지 \(연구자 판단\)/.test(materialBlock(B)) && /분류: 미분류/.test(materialBlock(D)), '자료 블록: 대표 주제 외 분류 주제도 맥락에 포함 (묶음은 첫 주제만)');
+  }
   }
   }
   const noLim = { ...aiA, limitations: undefined, citationCandidate: '' };

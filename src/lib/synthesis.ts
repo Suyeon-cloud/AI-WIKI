@@ -250,7 +250,8 @@ export function newSynthesisDoc(p: Project, targets: Material[], model: string, 
   };
 }
 
-export const docHashOf = (d: SynthesisDoc) => textHash(JSON.stringify(d));
+/** 본문 지문: 정규화한 모양으로 계산 (저장·불러오기·백업에서 같은 본문이면 같은 지문) */
+export const docHashOf = (d: SynthesisDoc) => textHash(JSON.stringify(normSynthesisDoc(d) ?? d));
 
 export function metaOf(d: SynthesisDoc, userId: string, o: { cloud: boolean; title?: string }): SynthesisMeta {
   return {

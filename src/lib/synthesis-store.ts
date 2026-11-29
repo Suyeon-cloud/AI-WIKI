@@ -117,13 +117,16 @@ export function createSynthesisStore(b: { local: SynthLocal; cloud?: SynthCloud 
       return orphans;
     },
 
-    /** 백업용: 이 기기에 있는 본문 모으기 (지문이 맞는 것만) */
-    async collect(userId: string, metas: SynthesisMeta[]): Promise<SynthesisDoc[]> {
-      const out: SynthesisDoc[] = [];
+    /** 백업용: 본문 모으기 — 이 기기에 없으면 클라우드에서 받아 온다 (지문이 맞는 것만). 못 받은 id도 돌려줌 */
+    async collect(userId: string, metas: SynthesisMeta[]): Promise<SynthesisDoc[] & { missing?: string[] }> {
+      const out: SynthesisDoc[] & { missing?: string[] } = [];
+      const missing: string[] = [];
       for (const m of metas) {
-        const d = await localDoc(userId, m.id);
-        if (d && docHashOf(d) === m.hash) out.push(d);
+        const d = await this.load(userId, m).catch(() => undefined);
+        if (d) out.push(d);
+        else missing.push(m.id);
       }
+      if (missing.length) out.missing = missing;
       return out;
     },
 

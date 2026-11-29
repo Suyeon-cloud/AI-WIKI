@@ -22,13 +22,19 @@ import {
 import { IMPORT_ACCEPT, parseImportFile, type ParsedCandidate } from '../lib/importers';
 import { Card, StatusBadge } from './ui';
 
-export function downloadBackup(state: AppState) {
-  void (async () => {
+export function downloadBackup(state: AppState): Promise<{ missing: number }> {
+  return (async () => {
     // 종합 분석 본문(이 기기에 있는 것)도 함께 담는다 — 없으면 목록만
     let synthesisDocs: SynthesisDoc[] = [];
     const userId = authUser()?.id;
-    if (userId && state.syntheses?.length) synthesisDocs = await browserSynthesisStore().then((s) => s.collect(userId, state.syntheses!)).catch(() => []);
+    let missing = 0;
+    if (userId && state.syntheses?.length) {
+      const got = await browserSynthesisStore().then((s) => s.collect(userId, state.syntheses!)).catch(() => [] as SynthesisDoc[] & { missing?: string[] });
+      synthesisDocs = [...got];
+      missing = got.missing?.length ?? state.syntheses.length - got.length;
+    }
     downloadFile(`ai-wiki-backup-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(buildBackup(state, { synthesisDocs }), null, 2), 'application/json');
+    return { missing };
   })();
 }
 

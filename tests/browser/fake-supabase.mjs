@@ -48,7 +48,9 @@ if (seedPath) {
     db.materials.set(m.id, { position: db.materials.size, data });
     db.meta.state.materialOrder.push(m.id);
   }
-  if (Array.isArray(seed.theses)) db.meta.state.theses = seed.theses; // 가상 원고(목차) — AI 집필 화면 확인용
+  for (const [id, patch] of Object.entries(seed.projectPatch ?? {})) { const pr = db.meta.state.projects.find((x) => x.id === id); if (pr) Object.assign(pr, patch); } // 예: 기본 관점
+  if (Array.isArray(seed.theses)) db.meta.state.theses = seed.theses;
+  if (Array.isArray(seed.aiOutputs)) db.meta.state.aiOutputs = seed.aiOutputs; // 기존 분석 기록 보존 확인용 // 가상 원고(목차) — AI 집필 화면 확인용
 }
 
 
@@ -143,6 +145,29 @@ createServer(async (req, res) => {
       const tiers = ['핵심', '보조', '관련성 낮음', '판단 보류'];
       data.results = ids.map((id, i) => ({ id, tier: tiers[i % 4], score: [88, 60, 20, 45][i % 4], topics: topic ? [topic] : [], reason: `가상 판단 근거 ${id}`, holdReason: i % 4 === 3 ? '판단 애매' : '' }));
     }
+    // 비교 카드: 자료마다 '채울 항목'을 그 자료 텍스트 첫 문장 인용으로 채운다 (명시)
+    if (b.schema?.properties?.results?.items?.properties?.fields) {
+      data.results = [...c.matchAll(/<자료 id="(\d+)">([\s\S]*?)<\/자료>/g)].map(([, id, body]) => {
+        const need = ((body.match(/채울 항목: ([^\n]+)/) ?? [])[1] ?? '').split(', ').map((x) => x.split('(')[0]).filter(Boolean);
+        const src = body.match(/<텍스트 절="([^"]*)">\n([^\n]+)/);
+        const quote = src ? src[2].slice(0, 40) : '';
+        return { id, fields: need.map((field) => ({ field, text: `가상 ${field} 요약 ${id}`, basis: quote ? 'stated' : 'missing', quote, section: src?.[1] ?? '', supports: quote ? 'supports' : '' })) };
+      });
+    }
+    // 주제별·최종 종합: 영역마다 주장 1개 — 확인된 인용 그대로 1건 + 원문에 없는 인용 1건 · 공백은 근거 없음
+    if (b.schema?.properties?.commonalities) {
+      const isFinal = !!b.schema.properties.commonalities.items?.properties?.from;
+      const blocks = [...c.matchAll(/<자료 id="([^"]+)">([\s\S]*?)<\/자료>/g)].map(([, id, body]) => ({ id, quote: (body.match(/원문 확인 인용\([^)]*\): "([^"]+)"/) ?? [])[1] ?? '' }));
+      const topicIds = [...c.matchAll(/^- \[([^\]]+)\][^{]*\{근거 자료: ([^}]*)\}/gm)].map(([, id, ms]) => ({ id, ms: ms.split(', ').filter((x) => x !== '없음') }));
+      const claim = (sec) => {
+        if (sec === 'gaps') return { text: `가상 ${sec}: 분석 범위 안에서 다루지 않은 점`, kind: 'inference', basis: 'papers', evidence: [], ...(isFinal ? { from: [] } : {}) };
+        if (isFinal) { const t = topicIds[0]; return { text: `가상 최종 ${sec}`, kind: 'supported', basis: sec === 'differentiation' || sec === 'questions' ? 'researcher' : 'papers', evidence: (t?.ms ?? []).slice(0, 1).map((m) => ({ materialId: m, quote: '', supports: 'supports' })), from: t ? [t.id] : [] }; }
+        const ev = blocks.slice(0, 2).map((x, i) => ({ materialId: x.id, quote: i === 0 ? x.quote : '원문에 없는 가상 인용 문장입니다', supports: i === 0 ? 'supports' : 'partial' }));
+        return { text: `가상 주제 ${sec} (${blocks.map((x) => x.id).join(',')})`, kind: 'supported', basis: 'papers', evidence: ev };
+      };
+      for (const k of Object.keys(b.schema.properties)) data[k] = [claim(k)];
+    }
+    db.aiCalls[db.aiCalls.length - 1].kind = b.schema?.properties?.results?.items?.properties?.fields ? 'compare' : b.schema?.properties?.commonalities ? (b.schema.properties.commonalities.items?.properties?.from ? 'final' : 'topic') : 'other';
     if (db.aiDelay) await new Promise((r) => setTimeout(r, db.aiDelay));
     if (db.aiFailNext) { db.aiFailNext = 0; res.writeHead(200, { 'content-type': 'application/x-ndjson; charset=utf-8' }); res.end(JSON.stringify({ type: 'error', error: '가상 AI 오류' }) + '\n'); return; }
     res.writeHead(200, { 'content-type': 'application/x-ndjson; charset=utf-8' });

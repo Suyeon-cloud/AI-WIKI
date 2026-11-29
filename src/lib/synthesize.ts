@@ -25,6 +25,8 @@ export const GROUP_MAX = 15;
 export const SYN_INPUT_TOKENS = 24_000;
 export const TOPIC_OUT_TOKENS = 4_000;
 export const FINAL_OUT_TOKENS = 8_000;
+/** 최종 종합 입력 한도 (넘으면 주제별 주장을 줄여 맞추고, 그래도 넘으면 멈춤) */
+export const FINAL_INPUT_TOKENS = 40_000;
 export const UNCLASSIFIED = '미분류';
 const TOPIC_SECTIONS: SynthSection[] = ['commonalities', 'differences', 'trends', 'gaps'];
 const NOTE_CHARS = 400;
@@ -64,7 +66,8 @@ const BASIS_LABEL = { stated: '논문에 명시', summary: '개별 분석 요약
 export function materialBlock(m: Material): string {
   const card = effectiveCompare(m.compare);
   const a = m.analysis?.analyzedAt ? withEdits(m.analysis) : undefined;
-  const lines = [`<자료 id="${m.id}">`, `제목: ${m.bib?.title ?? m.title}`, m.bib?.year ? `연도: ${m.bib.year}` : ''];
+  const tri = effectiveTriage(m);
+  const lines = [`<자료 id="${m.id}">`, `제목: ${m.bib?.title ?? m.title}`, m.bib?.year ? `연도: ${m.bib.year}` : '', tri ? `분류: ${tri.tier} · 주제: ${tri.topics.join(', ') || '없음'}${tri.by === '연구자' ? ' (연구자 판단)' : ''}` : '분류: 미분류'];
   lines.push('[논문 내용]');
   for (const f of COMPARE_FIELDS) lines.push(`${COMPARE_LABEL[f]}(${BASIS_LABEL[card[f].basis]}): ${card[f].text || '-'}`);
   if (a?.summary) lines.push(`요약(개별 분석): ${a.summary.slice(0, 500)}`);
@@ -129,14 +132,24 @@ export function topicContent(p: Project, g: TopicGroup, ms: Map<string, Material
   return `${brief(p)}\n\n주제 묶음 '${g.topic}'의 자료 ${g.materialIds.length}건을 비교해 공통점·차이점·동향·이 묶음 안의 연구 공백을 정리하라.\n\n${g.materialIds.map((id) => materialBlock(ms.get(id)!)).join('\n\n')}`;
 }
 
-export function finalContent(p: Project, doc: SynthesisDoc): string {
+export function finalContent(p: Project, doc: SynthesisDoc, perSection = Infinity): string {
   const topics = doc.topicResults
     .map((t) => {
-      const claims = TOPIC_SECTIONS.flatMap((s) => (t.result[s] ?? []).map((c) => `- [${c.id}] (${SECTION_LABEL[s]}·${c.kind}·${c.basis ?? 'papers'}) ${c.text} {근거 자료: ${[...new Set(c.evidence.map((e) => e.materialId))].join(', ') || '없음'}}`));
+      const claims = TOPIC_SECTIONS.flatMap((s) => (t.result[s] ?? []).slice(0, perSection).map((c) => `- [${c.id}] (${SECTION_LABEL[s]}·${c.kind}·${c.basis ?? 'papers'}) ${c.text} {근거 자료: ${[...new Set(c.evidence.map((e) => e.materialId))].join(', ') || '없음'}}`));
       return `## 주제 '${t.topic}' (자료 ${t.materialIds.length}건: ${t.materialIds.join(', ')})\n${claims.join('\n')}`;
     })
     .join('\n\n');
   return `${brief(p)}\n\n아래는 주제별 분석 결과다 (각 주장 앞 [id]). 이를 종합해 개요·공통점·차이점·연구 동향·연구 공백·내 연구의 차별성·연구 질문을 작성하라.\n- 주제별 주장을 이어받으면 from에 그 [id]를 넣는다 (근거가 그대로 이어진다).\n- 내 연구의 차별성·연구 질문은 연구자의 기본 관점과 분석 문헌을 비교한 해석이므로 basis를 밝힌다.\n\n${topics}`;
+}
+
+/** 최종 종합 입력을 한도 안으로: 주제별 영역당 주장 수를 줄여 본다. 1개씩으로도 넘으면 null */
+export function fitFinalContent(p: Project, doc: SynthesisDoc, limit = FINAL_INPUT_TOKENS): { content: string; perSection: number; tokens: number } | null {
+  for (const per of [Infinity, 12, 8, 5, 3, 2, 1]) {
+    const content = finalContent(p, doc, per);
+    const tokens = estimateTokens(SYNTH_SYSTEM + JSON.stringify(FINAL_SCHEMA) + content);
+    if (tokens <= limit) return { content, perSection: per, tokens };
+  }
+  return null;
 }
 
 /* ───────── 근거 검증 ───────── */
@@ -305,9 +318,11 @@ export async function runSynthesis(
   }
   if (!doc.progress.final) {
     if (o.signal?.aborted) return { completed: false, reason: 'stopped', doc };
+    const fitted = fitFinalContent(p, doc, Math.min(FINAL_INPUT_TOKENS, o.cost.maxInputTokens));
+    if (!fitted) return { completed: false, reason: 'error', message: '최종 종합 입력이 한도를 넘습니다. 분석 대상을 줄이거나 연구 설정의 입력 한도를 확인하세요.', doc };
     let res;
     try {
-      res = await o.generate({ system: SYNTH_SYSTEM, content: finalContent(p, doc), schema: FINAL_SCHEMA as unknown as Record<string, unknown>, maxTokens: FINAL_OUT_TOKENS, effort: 'medium', model: doc.model, signal: o.signal });
+      res = await o.generate({ system: SYNTH_SYSTEM, content: fitted.content, schema: FINAL_SCHEMA as unknown as Record<string, unknown>, maxTokens: FINAL_OUT_TOKENS, effort: 'medium', model: doc.model, signal: o.signal });
     } catch (e) {
       return { completed: false, reason: o.signal?.aborted ? 'stopped' : 'error', message: e instanceof Error ? e.message : String(e), doc };
     }

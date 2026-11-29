@@ -173,7 +173,7 @@ export function Settings() {
             <p className="muted small">프로젝트·자료(관점·서지정보 포함)·AI 결과물·집필 원고를 JSON 파일 하나로 백업합니다. API 키와 Google 로그인 정보는 포함되지 않습니다.</p>
             {storageError && <p className="notice err">⚠ {storageError} 최근 변경은 아직 서버에 저장되지 않았습니다. 먼저 전체 백업을 받아 주세요.</p>}
             <div className="actions">
-              <button className="btn btn-primary" onClick={() => { downloadBackup(state); toast('전체 상태를 JSON 파일로 백업했습니다.'); }}>
+              <button className="btn btn-primary" onClick={() => { void downloadBackup(state).then((r) => toast(r.missing ? `백업했습니다. 다만 종합 분석 본문 ${r.missing}건은 이 기기·클라우드에서 불러오지 못해 목록만 담았습니다.` : '전체 상태를 JSON 파일로 백업했습니다.', r.missing ? 'error' : 'success')); }}>
                 전체 백업 받기
               </button>
               <ImportFlow label="백업 파일에서 복원" accept=".json" />
