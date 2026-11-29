@@ -164,3 +164,43 @@ export function checkFigures(chapters: ThesisChapter[], figures: ThesisFigure[],
 /** 캡션 속 인용도 인용 점검에 넣기 위한 가상 장 */
 export const captionChapters = (figures: ThesisFigure[]): ThesisChapter[] =>
   figures.filter((f) => f.caption.trim() || f.note?.trim()).map((f) => ({ id: `figure:${f.id}`, title: `${f.kind} 캡션 ‘${f.caption.slice(0, 30)}’`, sections: [], text: [f.caption, f.note ?? ''].join('\n') }));
+
+/* ───────── HWPX용 ───────── */
+
+/** 등록한 비교표(Markdown)의 표 부분 → 칸 글자 (머리 행 포함). 이스케이프·줄바꿈·기울임 표시 정리 */
+export function tableRowsOf(md: string): string[][] {
+  const rows: string[][] = [];
+  for (const line of md.split(/\r?\n/)) {
+    const t = line.trim();
+    if (!t.startsWith('|') || /^\|(\s*:?-{3,}:?\s*\|)+$/.test(t)) continue;
+    const cells: string[] = [];
+    let cur = '';
+    for (let i = 1; i < t.length; i++) {
+      const c = t[i];
+      if (c === '\\' && i + 1 < t.length) {
+        cur += t[++i];
+        continue;
+      }
+      if (c === '|') {
+        cells.push(cur);
+        cur = '';
+        continue;
+      }
+      cur += c;
+    }
+    rows.push(cells.map((x) => x.trim().replace(/<br>/g, '\n').replace(/\*\(([^)]*)\)\*/g, '($1)')));
+  }
+  return rows;
+}
+
+/** PNG 머리(IHDR)의 픽셀 크기 — PNG가 아니면 null */
+export function pngSize(b: Uint8Array): { width: number; height: number } | null {
+  const sig = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+  if (b.length < 24 || sig.some((v, i) => b[i] !== v)) return null;
+  const v = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  return { width: v.getUint32(16), height: v.getUint32(20) };
+}
+
+/** 표·그림 아래 출처 한 줄: 연구자 주석이 있으면 그것을, 없으면 종합 분석 출처·당시 기준 */
+export const figureSource = (f: ThesisFigure) =>
+  f.note?.trim() || `출처: AI-WIKI 종합 분석 「${f.source.synthesisTitle}」 (분석 당시 ${f.source.snapshotAt.slice(0, 10)} 기준${f.source.filterNote ? ` · ${f.source.filterNote}` : ''})`;

@@ -176,7 +176,7 @@ export function FiguresCard({ thesis, set, chapters, activeId, docType, onInsert
           {issues.map((x, i) => <li key={i}><b>{x.kind}</b> — {x.text}</li>)}
         </ul>
       )}
-      <p className="muted small">본문의 <code>[[표:…]]</code>·<code>[[그림:…]]</code>는 원고 출력 때 <code>[표 Ⅱ-1]</code> 같은 번호로 바뀝니다. 캡션 위치·목차 쪽 번호 등 학교 서식은 확인되지 않아 정하지 않았습니다 (HWPX 표·그림 삽입은 다음 단계).</p>
+      <p className="muted small">본문의 <code>[[표:…]]</code>·<code>[[그림:…]]</code>는 원고 출력 때 <code>[표 Ⅱ-1]</code> 같은 번호로 바뀝니다. HWPX로 내보내면 장에 배치한 표는 한글 표로, 그림은 PNG로 들어가고 캡션은 개체 위(기존 자리 표시 형식), 출처는 아래에 놓입니다. 그림·표 목차는 쪽 번호 없이 만듭니다 — 캡션 위치·쪽 번호 등 학교 서식은 한글에서 확인하세요.</p>
     </Card>
   );
 }

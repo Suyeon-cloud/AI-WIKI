@@ -10,7 +10,7 @@ import { loadCost, usageCost, usd } from '../lib/ai-cost';
 import { estimateTokens, queryTerms, type FullTextDoc } from '../lib/fulltext';
 import { loadFullText } from '../lib/fulltext-store';
 import { compactBlock, writingEvidence } from '../lib/paper-analysis';
-import { buildThesisHwpx, sectionsOf, type HwpxTemplate, type ThesisDoc } from '../lib/hwpx';
+import { buildThesisHwpx, sectionsOf, type HwpxFigure, type HwpxTemplate, type ThesisDoc } from '../lib/hwpx';
 import { checkBib, formatCitation, segsToText, sortForStyle } from '../lib/citation';
 import { checkCitations, type CiteReport } from '../lib/cite-check';
 import { checkFootnotes } from '../lib/footnotes';
@@ -24,7 +24,8 @@ import { useConnections } from '../components/Sidebar';
 import { HwpxTemplateCheck } from '../components/HwpxTemplateCheck';
 import { ChapterRecsCard, FiguresCard, SynthesisLinkCard, useInsertAtCursor, useSynthesisLink } from '../components/WritingLink';
 import { figureRefsBlock, synthesisWritingBlock } from '../lib/writing-link';
-import { captionChapters, figureNumbers, resolveRefs } from '../lib/figures';
+import { captionChapters, figureNumbers, figureSource, pngSize, resolveRefs, tableRowsOf } from '../lib/figures';
+import { svgToPng } from '../components/SynthesisVisuals';
 
 /** 스킬 파일의 frontmatter를 뺀 본문 = AI 집필 시스템 지침 */
 const SKILL = SKILL_MD.replace(/^---[\s\S]*?---\s*/, '');
@@ -283,9 +284,40 @@ ${others ? `[이미 쓴 다른 장 (앞부분)]\n${others}\n` : ''}
     };
   }
 
+  /** 장에 배치된 표·그림 → HWPX 개체 (그림은 SVG를 PNG로 바꿔 넣고, 실패하면 캡션·안내만) */
+  async function hwpxFigures(): Promise<{ figures: HwpxFigure[]; unplaced: number; failed: number }> {
+    const figures: HwpxFigure[] = [];
+    let unplaced = 0;
+    let failed = 0;
+    for (const f of t!.figures ?? []) {
+      const n = figNums.get(f.id);
+      const chapter = n ? t!.chapters.findIndex((c) => c.id === n.chapterId) : -1;
+      if (!n || chapter < 0) {
+        unplaced++;
+        continue;
+      }
+      const base = { kind: f.kind, label: n.label, caption: f.caption, chapter, source: figureSource(f) };
+      if (f.format === 'markdown') figures.push({ ...base, rows: tableRowsOf(f.content) });
+      else {
+        try {
+          const data = new Uint8Array(await (await svgToPng(f.content, 2)).arrayBuffer());
+          const size = pngSize(data);
+          if (!size) throw new Error('PNG 아님');
+          figures.push({ ...base, png: { data, ...size } });
+        } catch {
+          failed++;
+          figures.push(base);
+        }
+      }
+    }
+    return { figures, unplaced, failed };
+  }
+
   async function exportHwpx(toDrive: boolean) {
     if (!t!.chapters.length) return toast('목차와 본문을 먼저 작성하세요.', 'info');
-    const bytes = buildThesisHwpx(doc(), new Date(), tpl?.template);
+    const fx = await hwpxFigures();
+    const bytes = buildThesisHwpx({ ...doc(), ...(fx.figures.length ? { figures: fx.figures } : {}) }, new Date(), tpl?.template);
+    if (fx.unplaced || fx.failed) toast(`${fx.unplaced ? `장에 배치하지 않은 표·그림 ${fx.unplaced}건은 넣지 않았습니다. ` : ''}${fx.failed ? `그림 ${fx.failed}건은 PNG로 바꾸지 못해 캡션만 넣었습니다 (종합 분석에서 PNG를 따로 내려받으세요).` : ''}`, 'info');
     const label = isJournal ? '학술지논문' : `${project!.degree}학위논문`;
     const name = `${safeFileName(title)}_${label}.hwpx`;
     const blob = new Blob([bytes], { type: 'application/hwp+zip' });

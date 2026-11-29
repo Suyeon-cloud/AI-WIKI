@@ -28,7 +28,7 @@ import { matchCandidates, requestOaSearch, titleSimilarity, type SearchResponse 
 import { PDF_STATUS_LABEL } from '../src/lib/pdf-source';
 import { applySaveRecord, changedProjects, eventLabel, formatSave, MAX_EVENTS, parseSave, recordSaves, type SaveChange } from '../src/lib/project-history';
 import { SaveLoop } from '../src/lib/save-loop';
-import { analyzeTemplate, TEMPLATE_LIMITS, TemplateError, toHwpxTemplate } from '../src/lib/hwpx-template';
+import { analyzeTemplate, listZip, readZipEntry, TEMPLATE_LIMITS, TemplateError, toHwpxTemplate } from '../src/lib/hwpx-template';
 import { checkFootnotes, segmentLine, splitNotes } from '../src/lib/footnotes';
 import { clipAbstract, clipYear, defaultEnrichFields, enrichPatch, planEnrichment, reviewReasons, summarizeSelection, type ClipFile, type EnrichField } from '../src/lib/clip-enrich';
 import { matchBibQuery, matchRefType } from '../src/lib/bib-search';
@@ -40,13 +40,13 @@ import { DEFAULT_COST, costUsd, estimate, normCost, usageCost } from '../src/lib
 import { thesisContext } from '../src/lib/prompts';
 import { PAPER_MAX_TOKENS, autoSectionIds, cacheHit, collectionRequest, compactBlock, finishPaper, paperCacheKey, paperRequest, writingEvidence } from '../src/lib/paper-analysis';
 import { planTranscriptEnrich, summarizeTranscript, transcriptPatch, type YtField } from '../src/lib/yt-enrich';
-import { buildThesisHwpx, thesisXml, zipStore, type ThesisDoc } from '../src/lib/hwpx';
+import { buildThesisHwpx, thesisXml, zipStore, type HwpxFigure, type ThesisDoc } from '../src/lib/hwpx';
 import sampleThesis from '../.claude/skills/hufs-thesis-writing/examples/sample-thesis.json';
 import type { Analysis, AppState, Bib, CompareCard, Material, Project, SynthesisDoc, ThesisChapter, ThesisFigure } from '../src/types';
 import { claimSupport, effectiveResult, emptyResult, newSynthesisDoc, normClaim, normCompare, normSynthesisDoc, orphanPaths, rehomeSyntheses, revertClaimEdit, setClaimEdit, synthesisCriteria, synthesisPath, synthesisState, trashProjectSyntheses } from '../src/lib/synthesis';
 import { createSynthesisStore, SynthesisConflictError } from '../src/lib/synthesis-store';
 import { effectiveCompare, parseCompareBatch, planCompare, runCompare, setCompareEdit } from '../src/lib/compare';
-import { captionChapters, checkFigures, figureLists, figureListsMarkdown, figureNumbers, resolveRefs } from '../src/lib/figures';
+import { pngSize, tableRowsOf, captionChapters, checkFigures, figureLists, figureListsMarkdown, figureNumbers, resolveRefs } from '../src/lib/figures';
 import { chapterRole, chapterTerms, citeKey, figureRefsBlock, linkInfo, recommendForChapter, synthesisWritingBlock } from '../src/lib/writing-link';
 import { barSvg, checkPartition, filterItems, methodDistribution, subjectDistribution, synthesisMarkdown, tableCsv, tableMarkdown, tierDistribution, topicList, upset, upsetSvg, venn, vennSvg, yearDistribution, UNCLASSIFIED } from '../src/lib/synth-viz';
 import { FINAL_INPUT_TOKENS, GROUP_MAX, coverageOf, finalContent, fitFinalContent, groupByTopic, materialBlock, planSynthesis, runSynthesis, verifyClaims } from '../src/lib/synthesize';
@@ -2506,6 +2506,92 @@ function writingLinkTests() {
   ok(rep.citations.some((c) => c.chapterId === 'figure:cap' && c.status === 'matched') && rep.refsNotCited.length === 0, '인용 점검: 표·그림 캡션 속 인용도 포함');
 }
 
+/* ───────── 17-26. HWPX 표·그림 삽입 ───────── */
+async function hwpxFigureTests() {
+  section('17-26. HWPX 표·그림: 실제 표 · PNG 그림 · 배치·번호·캡션·출처 · 목차(쪽 번호 없음) · 기존 원고 호환');
+  // 등록한 비교표 Markdown → 칸
+  const md = '## 선행연구 비교표\n\n> 출처: x\n\n| # | 제목 | 주제 |\n|---|---|---|\n| 1 | a\\|b <&> | 이미지<br>영상 *(명시)* |\n';
+  eq(tableRowsOf(md), [['#', '제목', '주제'], ['1', 'a|b <&>', '이미지\n영상 (명시)']], '비교표 Markdown → 표 칸 (구분자·줄바꿈·근거 성격 표시)');
+  // 가짜 PNG (머리만 — 크기 읽기용)
+  const png = new Uint8Array(40);
+  png.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]);
+  new DataView(png.buffer).setUint32(16, 1600);
+  new DataView(png.buffer).setUint32(20, 1200);
+  eq(pngSize(png), { width: 1600, height: 1200 }, 'PNG 머리에서 크기 읽기');
+  ok(pngSize(new Uint8Array(30)) === null, 'PNG가 아니면 크기 없음');
+
+  const base = sampleThesis as unknown as ThesisDoc;
+  const ch = [
+    { title: 'Ⅰ. 서론', text: '## 1. 배경\n서론 문단.[^1]\n[^1]: 각주 내용.' },
+    { title: 'Ⅱ. 이론적 배경', text: '## 1. 선행연구\n첫 문단은 [표 Ⅱ-1]과 [그림 Ⅱ-1]을 참고한다.\n둘째 문단.\n## 2. 정리\n마지막 문단.' },
+  ];
+  const figs: HwpxFigure[] = [
+    { kind: '표', label: '표 Ⅱ-1', caption: '선행연구 비교 (홍길동, 2021)', chapter: 1, source: '출처: AI-WIKI 종합 분석 「종합」 (분석 당시 2026-11-29 기준)', rows: tableRowsOf(md) },
+    { kind: '그림', label: '그림 Ⅱ-1', caption: '주제 교집합', chapter: 1, source: '출처: 연구자 정리', png: { data: png, width: 1600, height: 1200 } },
+    { kind: '그림', label: '그림 Ⅱ-2', caption: '변환 실패 그림', chapter: 1, source: '' },
+    { kind: '표', label: '표 Ⅰ-1', caption: '참조 없는 표', chapter: 0, source: '', rows: [['a', 'b'], ['1', '2']] },
+  ];
+  const d: ThesisDoc = { ...base, docType: '학위논문', chapters: ch, figures: figs };
+  const when = new Date('2026-01-15T12:00:00Z');
+  const { header, section: sec, ps } = thesisXml(d);
+  const texts = ps.map((p) => p.text);
+  const iRef = texts.findIndex((t) => t.startsWith('첫 문단은'));
+  const iCapT = texts.lastIndexOf('[표 Ⅱ-1] 선행연구 비교 (홍길동, 2021)'); // 앞쪽의 표 목차 항목이 아니라 본문 캡션
+  const iCapG = texts.lastIndexOf('[그림 Ⅱ-1] 주제 교집합');
+  ok(iRef > 0 && iCapT === iRef + 1 && ps[iCapT + 1].obj?.kind === 'table' && texts[iCapT + 2].startsWith('출처: AI-WIKI') && iCapG === iCapT + 3 && ps[iCapG + 1].obj?.kind === 'pic' && texts[iCapG + 3] === '둘째 문단.', '처음 참조한 문단 바로 뒤에 캡션(위)·개체·출처(아래) 순서로 번호 순 배치');
+  const iEnd = texts.lastIndexOf('[표 Ⅰ-1] 참조 없는 표');
+  ok(iEnd > texts.indexOf('서론 문단.') && iEnd < texts.indexOf('Ⅱ. 이론적 배경', texts.indexOf('목    차') + 5), '참조가 없으면 배치한 장의 끝');
+  ok(texts.some((t) => t.includes('그림 PNG를 따로 내려받아 넣으세요')) && texts.indexOf('[그림 Ⅱ-2] 변환 실패 그림') > 0, 'PNG가 없는 그림은 캡션과 안내만 (깨진 개체를 만들지 않음)');
+  // 표 구조
+  const tbl = sec.match(/<hp:tbl [^>]*rowCnt="2" colCnt="3"[^>]*>[\s\S]*?<\/hp:tbl>/)?.[0] ?? '';
+  const cellW = [...tbl.matchAll(/<hp:cellSz width="(\d+)"/g)].map((m) => Number(m[1]));
+  const tblW = Number(/<hp:sz width="(\d+)"/.exec(tbl)?.[1]);
+  ok(!!tbl && (tbl.match(/<hp:tc /g) ?? []).length === 6 && (tbl.match(/<hp:cellAddr /g) ?? []).length === 6 && cellW.slice(0, 3).reduce((a, b) => a + b, 0) === tblW && tblW === Math.round((140 * 7200) / 25.4), '표: 행·열 수 · 칸 주소 · 칸 너비 합 = 본문 폭(140mm)');
+  ok(/header="1"[^>]*borderFillIDRef="3"/.test(tbl) && tbl.includes('repeatHeader="1"') && tbl.includes('<hp:t>a|b &lt;&amp;&gt;</hp:t>') && tbl.includes('<hp:t>이미지</hp:t>') && tbl.includes('<hp:t>영상 (명시)</hp:t>'), '표: 머리 행 반복 · 특수문자 이스케이프 · 칸 안 줄바꿈은 문단');
+  ok(/<hh:borderFills itemCnt="3">/.test(header) && /<hh:borderFill id="3"[^>]*>[\s\S]*?<hh:leftBorder type="SOLID"/.test(header), '표 테두리 모양을 header에 추가 (표가 있을 때만)');
+  // 그림 구조
+  const pic = sec.match(/<hp:pic [\s\S]*?<\/hp:pic>/)?.[0] ?? '';
+  const pw = Number(/<hp:sz width="(\d+)"/.exec(pic)?.[1]);
+  const ph = Number(/<hp:sz width="\d+" widthRelTo="ABSOLUTE" height="(\d+)"/.exec(pic)?.[1]);
+  ok(pic.includes('binaryItemIDRef="image1"') && pw <= Math.round((140 * 7200) / 25.4) && Math.abs(pw / ph - 1600 / 1200) < 0.01 && pic.includes('treatAsChar="1"'), '그림: BinData 참조 · 본문 폭 안 · 가로세로 비율 유지 · 글자처럼 취급');
+  ok((sec.match(/<hp:pic /g) ?? []).length === 1, 'PNG가 있는 그림만 그림 개체로');
+  // 목차 (쪽 번호 없음)
+  const iT = texts.indexOf('표 목 차');
+  const iG = texts.indexOf('그 림 목 차');
+  ok(iT > texts.indexOf('목    차') && iG > iT && texts.slice(iT + 1, iG).join('|') === '[표 Ⅱ-1] 선행연구 비교 (홍길동, 2021)|[표 Ⅰ-1] 참조 없는 표' && texts[iG + 1] === '[그림 Ⅱ-1] 주제 교집합' && !texts.slice(iT, iG + 3).some((t) => /\d+\s*$|·{3,}|\.{3,}/.test(t.replace(/Ⅱ-\d|Ⅰ-\d/g, ''))), '표 목차·그림 목차: 번호·캡션만 (쪽 번호·점선 없음)');
+  // 각주와 함께
+  ok(sec.includes('<hp:footNote number="1"') && sec.includes('각주 내용.'), '표·그림이 있어도 각주 유지');
+  // XML 짝 맞춤
+  const balanced = (xml: string) => {
+    const st: string[] = [];
+    for (const m of xml.replace(/<\?[^>]*\?>/g, '').matchAll(/<(\/?)([A-Za-z][\w:.-]*)[^>]*?(\/?)>/g)) {
+      if (m[3]) continue;
+      if (m[1]) { if (st.pop() !== m[2]) return false; } else st.push(m[2]);
+    }
+    return st.length === 0;
+  };
+  ok(balanced(sec) && balanced(header), 'section·header XML 태그 짝 맞음');
+  // ZIP: BinData·content.hpf
+  const bytes = buildThesisHwpx(d, when);
+  const entries = listZip(bytes);
+  const names = entries.map((e) => e.name);
+  const read = async (n: string) => new TextDecoder().decode(await readZipEntry(bytes, entries.find((e) => e.name === n)!, 5_000_000));
+  const hpf = await read('Contents/content.hpf');
+  const img = await readZipEntry(bytes, entries.find((e) => e.name === 'BinData/image1.png')!, 5_000_000);
+  ok(names[0] === 'mimetype' && names.includes('BinData/image1.png') && names.filter((n) => n.startsWith('BinData/')).length === 1 && img.length === png.length && img.every((v, i) => v === png[i]), 'ZIP: mimetype 첫 항목 · 그림 PNG 1개 그대로');
+  ok(hpf.includes('<opf:item id="image1" href="BinData/image1.png" media-type="image/png" isEmbeded="1"/>') && balanced(hpf), 'content.hpf에 그림 파일 등록');
+  const a = await analyzeTemplate('표그림.hwpx', bytes);
+  ok(a.styles.every((s) => s.refsOk) && a.page?.widthMm === 190, '만든 HWPX를 다시 읽어도 스타일 참조·쪽 설정 정상');
+  // 학술지: 목차 없음, 본문 폭 150mm
+  const j = thesisXml({ ...d, docType: '학술지논문' });
+  ok(!j.ps.some((p) => p.text === '표 목 차' || p.text === '그 림 목 차') && /<hp:tbl [^>]*colCnt="3"[\s\S]*?<hp:sz width="(\d+)"/.exec(j.section)?.[1] === String(Math.round((150 * 7200) / 25.4)), '학술지: 그림·표 목차 없음 (투고 형식 유지) · 표 폭 150mm');
+  // 기존 원고 호환: 표·그림이 없으면 바이트까지 같음
+  const plain = { ...base, docType: '학위논문' as const };
+  const same = (x: Uint8Array, y: Uint8Array) => x.length === y.length && x.every((v, i) => v === y[i]);
+  ok(same(buildThesisHwpx(plain, when), buildThesisHwpx({ ...plain, figures: [] }, when)) && thesisXml(plain).header === thesisXml({ ...plain, figures: [] }).header, '표·그림이 없으면 기존 출력과 바이트까지 같음');
+  ok(thesisXml({ ...d, figures: [figs[1]] }).header === thesisXml(plain).header, '그림만 있으면 header 그대로 (표 테두리 추가 안 함)');
+}
+
 (async () => {
   await storageTests();
   await backupTests();
@@ -2526,6 +2612,7 @@ function writingLinkTests() {
   await fulltextTests();
   synthVizTests();
   writingLinkTests();
+  await hwpxFigureTests();
   console.log(`\n${failed ? '실패' : '모두 통과'}: ${passed}건 통과, ${failed}건 실패`);
   process.exit(failed ? 1 : 0);
 })().catch((e) => {

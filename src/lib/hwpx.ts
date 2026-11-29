@@ -37,6 +37,24 @@ export interface ThesisDoc {
   docType?: '학위논문' | '학술지논문';
   journal?: string;
   affiliation?: string;
+  /** 장에 배치·번호가 매겨진 표·그림 (없으면 이전과 같은 출력) */
+  figures?: HwpxFigure[];
+}
+
+/** HWPX에 넣을 표·그림 (번호·캡션·출처는 집필 화면에서 계산해 넘긴다) */
+export interface HwpxFigure {
+  kind: '표' | '그림';
+  /** '표 Ⅱ-1' — 본문 참조 '[표 Ⅱ-1]'와 같은 값 */
+  label: string;
+  caption: string;
+  /** 배치한 장의 순서 (0부터) */
+  chapter: number;
+  /** 출처·주석 한 줄 */
+  source: string;
+  /** 표: 머리 행 포함 칸 글자 */
+  rows?: string[][];
+  /** 그림: PNG 바이트와 픽셀 크기. 없으면(변환 실패) 캡션·안내만 넣는다 */
+  png?: { data: Uint8Array; width: number; height: number };
 }
 
 /* ───────── 단위 ───────── */
@@ -161,6 +179,7 @@ interface Para {
   runs?: NoteSeg[]; // 각주가 있는 문단만: 글자/각주 조각 (text는 각주 표시를 뺀 글자)
   role?: TemplateRole; // 양식 스타일을 적용할 수 있는 본문 문단의 역할 (표지·목차 등은 없음 → 내장 서식 유지)
   gap?: boolean; // 겉표지·속표지의 빈 줄 — 양식 적용 시 글꼴이 달라 쪽이 넘치지 않도록 줄 높이를 줄인다
+  obj?: { kind: 'table'; rows: string[][] } | { kind: 'pic'; bin: string; width: number; height: number }; // 표·그림 개체 문단
 }
 
 /** 업로드 양식 (2단계). 넘기지 않으면 지금까지와 바이트까지 같은 출력 */
@@ -268,6 +287,54 @@ function bodyParas(text: string): Para[] {
   return out;
 }
 
+/**
+ * 장 본문 문단에 그 장의 표·그림을 끼운다: 처음 참조한 문단 바로 뒤 (참조가 없으면 장 끝).
+ * 캡션은 기존 집필 지침의 자리 표시 형식 '[표 Ⅱ-1] 제목'을 개체 위에, 출처는 개체 아래에 둔다 (학교 서식 확인 후 한글에서 조정).
+ */
+function withFigures(ps: Para[], figs: HwpxFigure[], bins: Map<HwpxFigure, string>): Para[] {
+  if (!figs.length) return ps;
+  const out = [...ps];
+  const seq = (f: HwpxFigure) => Number(/(\d+)$/.exec(f.label)?.[1] ?? 0);
+  const ordered = [...figs].sort((a, b) => (a.kind === b.kind ? seq(a) - seq(b) : 0));
+  const placed = new Map<number, number>(); // 참조 문단 위치 → 이미 끼운 문단 수
+  const tail: Para[] = [];
+  const blockOf = (f: HwpxFigure): Para[] => {
+    const cap: Para = { text: `[${f.label}] ${f.caption}`.trim(), char: 'bold', para: 'center' };
+    const src: Para[] = f.source ? [{ text: f.source, char: 'small', para: 'left' }] : [];
+    if (f.kind === '표' && f.rows?.length) return [cap, { text: '', char: 'small', para: 'center', obj: { kind: 'table', rows: f.rows } }, ...src];
+    const bin = bins.get(f);
+    if (f.kind === '그림' && bin && f.png) return [cap, { text: '', char: 'body', para: 'center', obj: { kind: 'pic', bin, width: f.png.width, height: f.png.height } }, ...src];
+    return [cap, { text: `(${f.kind} 내용을 넣지 못함 — ${f.kind === '그림' ? '그림 PNG를 따로 내려받아 넣으세요' : '표 내용이 없음'})`, char: 'small', para: 'center' }, ...src];
+  };
+  for (const f of ordered) {
+    const at = out.findIndex((p) => !p.obj && p.text.includes(`[${f.label}]`) && !p.text.startsWith(`[${f.label}] `));
+    if (at < 0) {
+      tail.push(...blockOf(f));
+      continue;
+    }
+    const shift = placed.get(at) ?? 0;
+    const block = blockOf(f);
+    out.splice(at + 1 + shift, 0, ...block);
+    // 끼운 뒤 뒤쪽 위치가 밀리므로 기록을 다시 맞춘다
+    for (const [k, v] of [...placed]) if (k > at) { placed.delete(k); placed.set(k + block.length, v); }
+    placed.set(at, shift + block.length);
+  }
+  return [...out, ...tail];
+}
+
+/** 표 목차·그림 목차 (학위논문). 쪽 번호는 한글에서 확인해야 하므로 넣지 않는다 */
+function figureListParas(d: ThesisDoc): Para[] {
+  const figs = d.figures ?? [];
+  const out: Para[] = [];
+  for (const kind of ['표', '그림'] as const) {
+    const xs = figs.filter((f) => f.kind === kind);
+    if (!xs.length) continue;
+    out.push({ text: kind === '표' ? '표 목 차' : '그 림 목 차', char: 'chapter', para: 'chapter', pageBreak: true });
+    for (const f of xs) out.push({ text: `[${f.label}] ${f.caption}`, char: 'body', para: 'left' });
+  }
+  return out;
+}
+
 /** 목차·본문 장 제목 등에서 쓸 '## 1. 제목' 형식 절 제목 목록 */
 export const sectionsOf = (text: string) =>
   text
@@ -275,7 +342,7 @@ export const sectionsOf = (text: string) =>
     .filter((l) => /^##\s+/.test(l.trim()) && !/^###/.test(l.trim()))
     .map((l) => stripMarks(l.trim().replace(/^##\s+/, '')));
 
-export function thesisParagraphs(d: ThesisDoc): Para[] {
+export function thesisParagraphs(d: ThesisDoc, bins: Map<HwpxFigure, string> = new Map()): Para[] {
   const ps: Para[] = front(d);
   if (d.abstractKo?.trim()) {
     ps.push({ text: '국 문 초 록', char: 'chapter', para: 'chapter', pageBreak: true });
@@ -291,11 +358,12 @@ export function thesisParagraphs(d: ThesisDoc): Para[] {
   }
   ps.push({ text: '참고문헌', char: 'bold', para: 'left' });
   if (d.abstractEn?.trim()) ps.push({ text: 'ABSTRACT', char: 'bold', para: 'left' });
+  ps.push(...figureListParas(d));
   // 본문
-  for (const c of d.chapters) {
+  d.chapters.forEach((c, i) => {
     ps.push({ text: c.title, char: 'chapter', para: 'chapter', pageBreak: true, role: 'chapter' });
-    ps.push(...bodyParas(c.text));
-  }
+    ps.push(...withFigures(bodyParas(c.text), (d.figures ?? []).filter((f) => f.chapter === i), bins));
+  });
   // 참고문헌
   ps.push({ text: '참 고 문 헌', char: 'chapter', para: 'chapter', pageBreak: true });
   for (const r of d.references) ps.push({ text: r, char: 'body', para: 'ref', role: 'reference' });
@@ -315,7 +383,7 @@ export function thesisParagraphs(d: ThesisDoc): Para[] {
 }
 
 /** 학술지 투고 원고: 표지 없이 제목·저자·국문초록·본문·참고문헌·영문초록을 이어서 쓴다 (학술지 규정이 다르면 한글에서 조정) */
-export function journalParagraphs(d: ThesisDoc): Para[] {
+export function journalParagraphs(d: ThesisDoc, bins: Map<HwpxFigure, string> = new Map()): Para[] {
   const ps: Para[] = [];
   if (d.journal?.trim()) ps.push({ text: `「${d.journal.trim()}」 투고 원고`, char: 'small', para: 'center' });
   ps.push({ text: d.titleKo, char: 'title', para: 'center' });
@@ -328,10 +396,10 @@ export function journalParagraphs(d: ThesisDoc): Para[] {
     ps.push(...bodyParas(d.abstractKo));
     if (d.keywordsKo?.length) ps.push({ text: `주제어: ${d.keywordsKo.join(', ')}`, char: 'bold', para: 'left' });
   }
-  for (const c of d.chapters) {
+  d.chapters.forEach((c, i) => {
     ps.push({ text: c.title, char: 'chapter', para: 'chapter', role: 'chapter' });
-    ps.push(...bodyParas(c.text));
-  }
+    ps.push(...withFigures(bodyParas(c.text), (d.figures ?? []).filter((f) => f.chapter === i), bins));
+  });
   ps.push({ text: '참고문헌', char: 'chapter', para: 'chapter', pageBreak: true });
   for (const r of d.references) ps.push({ text: r, char: 'body', para: 'ref', role: 'reference' });
   if (d.abstractEn?.trim()) {
@@ -344,7 +412,7 @@ export function journalParagraphs(d: ThesisDoc): Para[] {
   return ps;
 }
 
-function buildSection(ps: Para[], char: Record<CharKey, number>, para: Record<ParaKey, number>, journal = false, tpl?: HwpxTemplate, note: NoteRef = NOTE_STYLE, gap?: number): string {
+function buildSection(ps: Para[], char: Record<CharKey, number>, para: Record<ParaKey, number>, journal = false, tpl?: HwpxTemplate, note: NoteRef = NOTE_STYLE, gap?: number, border?: number): string {
   // 학위논문 지면: 19 × 26 cm, 좌 30 · 우 20 mm, 위 30 + 머리말 5 mm, 아래 15 + 꼬리말 15 mm / 학술지 원고: A4, 좌우 30 mm
   const page = journal ? { w: 210, h: 297, left: 30, right: 30 } : { w: 190, h: 260, left: 30, right: 20 };
   const tp = tpl?.page;
@@ -367,14 +435,87 @@ function buildSection(ps: Para[], char: Record<CharKey, number>, para: Record<Pa
   };
   // 양식 스타일: 역할이 있는 본문 문단만, 양식 header를 쓸 때만 적용 (표지·목차 등은 내장 모양 유지)
   const styleOf = (p: Para) => (tpl?.header && p.role ? tpl.roles?.[p.role] : undefined);
+  const textWidth = tp ? tp.width - tp.margin.left - tp.margin.right - tp.margin.gutter : mm(page.w - page.left - page.right);
+  let objNo = 0;
   const body = ps
     .map((p, i) => {
+      if (p.obj) return `<hp:p id="${i + 1}" paraPrIDRef="${para.center}" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0"><hp:run charPrIDRef="${char[p.char]}">${p.obj.kind === 'table' ? tableXml(p.obj.rows, ++objNo, textWidth, border ?? 1, char.small, para.left) : picXml(p.obj, ++objNo, textWidth)}<hp:t/></hp:run></hp:p>`;
       const s = styleOf(p);
       const c = s ? s.char : p.gap && gap !== undefined ? gap : char[p.char];
       return `<hp:p id="${i + 1}" paraPrIDRef="${s ? s.para : para[p.para]}" styleIDRef="${s ? s.style : 0}" pageBreak="${p.pageBreak ? 1 : 0}" columnBreak="0" merged="0"><hp:run charPrIDRef="${c}">${runXml(p)}</hp:run></hp:p>`;
     })
     .join('');
   return `${SECTION_OPEN}${first}${body}</hs:sec>`;
+}
+
+/* ───────── 표·그림 개체 (한글 OWPML 구조) ───────── */
+
+const CELL_MARGIN = { l: 510, r: 510, t: 141, b: 141 };
+/** 칸 너비: 번호·연도처럼 짧은 열은 좁게 (글자 수 기준, 최소·최대 제한) */
+function colWidths(rows: string[][], total: number): number[] {
+  const n = Math.max(...rows.map((r) => r.length));
+  const weight = Array.from({ length: n }, (_, c) => {
+    const len = Math.max(...rows.map((r) => Math.min(60, (r[c] ?? '').length)));
+    return Math.max(2, Math.min(16, len));
+  });
+  const sum = weight.reduce((a, b) => a + b, 0);
+  const ws = weight.map((w) => Math.floor((total * w) / sum));
+  ws[n - 1] += total - ws.reduce((a, b) => a + b, 0); // 합계를 본문 폭에 정확히 맞춤
+  return ws;
+}
+function tableXml(rows0: string[][], no: number, width: number, border: number, charId: number, paraId: number): string {
+  const n = Math.max(...rows0.map((r) => r.length));
+  const rows = rows0.map((r) => Array.from({ length: n }, (_, c) => r[c] ?? ''));
+  const ws = colWidths(rows, width);
+  const rowH = 1800; // 최소 높이 — 한글이 열 때 글자에 맞춰 다시 늘린다
+  const cell = (text: string, r: number, c: number) => {
+    const paras = text.split(/\n/).map((t, k) => `<hp:p id="${k}" paraPrIDRef="${paraId}" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0"><hp:run charPrIDRef="${charId}">${t ? `<hp:t>${esc(t)}</hp:t>` : '<hp:t/>'}</hp:run></hp:p>`).join('');
+    return (
+      `<hp:tc name="" header="${r === 0 ? 1 : 0}" hasMargin="0" protect="0" editable="0" dirty="0" borderFillIDRef="${border}">` +
+      '<hp:subList id="" textDirection="HORIZONTAL" lineWrap="BREAK" vertAlign="CENTER" linkListIDRef="0" linkListNextIDRef="0" textWidth="0" textHeight="0" hasTextRef="0" hasNumRef="0">' +
+      `${paras}</hp:subList><hp:cellAddr colAddr="${c}" rowAddr="${r}"/><hp:cellSpan colSpan="1" rowSpan="1"/><hp:cellSz width="${ws[c]}" height="${rowH}"/>` +
+      `<hp:cellMargin left="${CELL_MARGIN.l}" right="${CELL_MARGIN.r}" top="${CELL_MARGIN.t}" bottom="${CELL_MARGIN.b}"/></hp:tc>`
+    );
+  };
+  return (
+    `<hp:tbl id="${1900000000 + no}" zOrder="${no}" numberingType="TABLE" textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" pageBreak="CELL" repeatHeader="1" rowCnt="${rows.length}" colCnt="${n}" cellSpacing="0" borderFillIDRef="${border}" noAdjust="0">` +
+    `<hp:sz width="${width}" widthRelTo="ABSOLUTE" height="${rowH * rows.length}" heightRelTo="ABSOLUTE" protect="0"/>` +
+    '<hp:pos treatAsChar="1" affectLSpacing="0" flowWithText="1" allowOverlap="0" holdAnchorAndSO="0" vertRelTo="PARA" horzRelTo="COLUMN" vertAlign="TOP" horzAlign="LEFT" vertOffset="0" horzOffset="0"/>' +
+    '<hp:outMargin left="0" right="0" top="0" bottom="0"/>' +
+    `<hp:inMargin left="${CELL_MARGIN.l}" right="${CELL_MARGIN.r}" top="${CELL_MARGIN.t}" bottom="${CELL_MARGIN.b}"/>` +
+    rows.map((r, ri) => `<hp:tr>${r.map((t, ci) => cell(t, ri, ci)).join('')}</hp:tr>`).join('') +
+    '</hp:tbl>'
+  );
+}
+/** 그림: 본문 폭을 넘지 않게 비율 유지 (원본 크기는 96dpi 기준 HWPUNIT) */
+function picXml(o: { bin: string; width: number; height: number }, no: number, textWidth: number): string {
+  const ow = Math.max(1, Math.round(o.width * 75));
+  const oh = Math.max(1, Math.round(o.height * 75));
+  const w = Math.min(textWidth, ow);
+  const h = Math.round((oh * w) / ow);
+  const sx = (w / ow).toFixed(6);
+  const sy = (h / oh).toFixed(6);
+  return (
+    `<hp:pic id="${1800000000 + no}" zOrder="${no}" numberingType="PICTURE" textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" href="" groupLevel="0" instid="${1800000000 + no}" reverse="0">` +
+    `<hp:offset x="0" y="0"/><hp:orgSz width="${ow}" height="${oh}"/><hp:curSz width="${w}" height="${h}"/><hp:flip horizontal="0" vertical="0"/>` +
+    `<hp:rotationInfo angle="0" centerX="${Math.round(w / 2)}" centerY="${Math.round(h / 2)}" rotateimage="1"/>` +
+    `<hp:renderingInfo><hc:transMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/><hc:scaMatrix e1="${sx}" e2="0" e3="0" e4="0" e5="${sy}" e6="0"/><hc:rotMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/></hp:renderingInfo>` +
+    `<hc:img binaryItemIDRef="${o.bin}" bright="0" contrast="0" effect="REAL_PIC" alpha="0"/>` +
+    `<hp:imgRect><hc:pt0 x="0" y="0"/><hc:pt1 x="${ow}" y="0"/><hc:pt2 x="${ow}" y="${oh}"/><hc:pt3 x="0" y="${oh}"/></hp:imgRect>` +
+    `<hp:imgClip left="0" right="${ow}" top="0" bottom="${oh}"/><hp:inMargin left="0" right="0" top="0" bottom="0"/><hp:imgDim dimwidth="${ow}" dimheight="${oh}"/><hp:effects/>` +
+    `<hp:sz width="${w}" widthRelTo="ABSOLUTE" height="${h}" heightRelTo="ABSOLUTE" protect="0"/>` +
+    '<hp:pos treatAsChar="1" affectLSpacing="0" flowWithText="1" allowOverlap="0" holdAnchorAndSO="0" vertRelTo="PARA" horzRelTo="COLUMN" vertAlign="TOP" horzAlign="CENTER" vertOffset="0" horzOffset="0"/>' +
+    '<hp:outMargin left="0" right="0" top="0" bottom="0"/></hp:pic>'
+  );
+}
+/** 표 테두리(실선) 모양을 header.xml에 덧붙인다 — 표가 있을 때만 (없으면 header는 이전과 같음) */
+function addTableBorder(xml: string): { xml: string; id: number } {
+  const ids = [...xml.matchAll(/<hh:borderFill id="(\d+)"/g)].map((m) => Number(m[1]));
+  const id = Math.max(0, ...ids) + 1;
+  const line = (side: string) => `<hh:${side} type="SOLID" width="0.12 mm" color="#000000"/>`;
+  const bf = `<hh:borderFill id="${id}" threeD="0" shadow="0" centerLine="NONE" breakCellSeparateLine="0"><hh:slash type="NONE" Crooked="0" isCounter="0"/><hh:backSlash type="NONE" Crooked="0" isCounter="0"/>${line('leftBorder')}${line('rightBorder')}${line('topBorder')}${line('bottomBorder')}<hh:diagonal type="NONE" width="0.1 mm" color="#000000"/></hh:borderFill>`;
+  const out = xml.replace(/<hh:borderFills itemCnt="(\d+)">/, (_, n) => `<hh:borderFills itemCnt="${Number(n) + 1}">`).replace('</hh:borderFills>', `${bf}</hh:borderFills>`);
+  return { xml: out, id };
 }
 
 /* ───────── ZIP (무압축 STORE, 한글은 mimetype이 첫 항목·무압축이어야 함) ───────── */
@@ -455,16 +596,24 @@ export function zipStore(files: { name: string; data: Uint8Array }[], date = new
 export function thesisXml(d: ThesisDoc, tpl?: HwpxTemplate) {
   const footnoteStyle = tpl?.header ? tpl.roles?.footnote : undefined;
   const journal = d.docType === '학술지논문';
-  const { xml: header, char, para, note, gap } = buildHeader(tpl?.header ?? HEADER_XML, !!tpl?.header && !footnoteStyle, !!tpl?.header && !journal);
+  const built = buildHeader(tpl?.header ?? HEADER_XML, !!tpl?.header && !footnoteStyle, !!tpl?.header && !journal);
+  const { char, para, note, gap } = built;
+  let header = built.xml;
   const noteRef: NoteRef = footnoteStyle ?? note ?? NOTE_STYLE;
-  const ps = journal ? journalParagraphs(d) : thesisParagraphs(d);
-  return { header, section: buildSection(ps, char, para, journal, tpl, noteRef, gap), ps };
+  // 그림 PNG → BinData/imageN.png (그림마다 하나)
+  const bins = new Map<HwpxFigure, string>();
+  const images: { id: string; data: Uint8Array }[] = [];
+  for (const f of d.figures ?? []) if (f.kind === '그림' && f.png?.data.length) { const id = `image${images.length + 1}`; bins.set(f, id); images.push({ id, data: f.png.data }); }
+  const ps = journal ? journalParagraphs(d, bins) : thesisParagraphs(d, bins);
+  let border: number | undefined;
+  if (ps.some((p) => p.obj?.kind === 'table')) ({ xml: header, id: border } = addTableBorder(header));
+  return { header, section: buildSection(ps, char, para, journal, tpl, noteRef, gap, border), ps, images };
 }
 
 /** 학위논문 HWPX 파일 바이트. tpl: 업로드 양식 (선택) */
 export function buildThesisHwpx(d: ThesisDoc, now = new Date(), tpl?: HwpxTemplate): Uint8Array {
   const enc = new TextEncoder();
-  const { header, section, ps } = thesisXml(d, tpl);
+  const { header, section, ps, images } = thesisXml(d, tpl);
   const iso = now.toISOString().replace(/\.\d+Z$/, 'Z');
   const hpf = SKELETON_FILES['Contents/content.hpf']
     .replace(/<opf:title\/>/, `<opf:title>${esc(d.titleKo)}</opf:title>`)
@@ -472,7 +621,9 @@ export function buildThesisHwpx(d: ThesisDoc, now = new Date(), tpl?: HwpxTempla
     .replace(/(name="lastsaveby" content="text">)[^<]*/, `$1${esc(d.student || 'AI WIKI')}`)
     .replace(/(name="CreatedDate" content="text">)[^<]*/, `$1${iso}`)
     .replace(/(name="ModifiedDate" content="text">)[^<]*/, `$1${iso}`)
-    .replace(/(name="date" content="text">)[^<]*/, `$1${now.getFullYear()}년 ${now.getMonth() + 1}월 ${now.getDate()}일`);
+    .replace(/(name="date" content="text">)[^<]*/, `$1${now.getFullYear()}년 ${now.getMonth() + 1}월 ${now.getDate()}일`)
+    // 그림 파일 목록 (그림이 없으면 바뀌지 않음)
+    .replace('</opf:manifest>', `${images.map((m) => `<opf:item id="${m.id}" href="BinData/${m.id}.png" media-type="image/png" isEmbeded="1"/>`).join('')}</opf:manifest>`);
   const preview = ps
     .map((p) => p.text)
     .filter(Boolean)
@@ -489,6 +640,7 @@ export function buildThesisHwpx(d: ThesisDoc, now = new Date(), tpl?: HwpxTempla
     { name: 'Contents/content.hpf', data: enc.encode(hpf) },
     { name: 'META-INF/container.xml', data: enc.encode(SKELETON_FILES['META-INF/container.xml']) },
     { name: 'META-INF/manifest.xml', data: enc.encode(SKELETON_FILES['META-INF/manifest.xml']) },
+    ...images.map((m) => ({ name: `BinData/${m.id}.png`, data: m.data })),
   ];
   return zipStore(files, now);
 }
