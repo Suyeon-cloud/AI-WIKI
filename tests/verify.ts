@@ -49,7 +49,7 @@ import { effectiveCompare, parseCompareBatch, planCompare, runCompare, setCompar
 import { pngSize, tableRowsOf, captionChapters, checkFigures, figureLists, figureListsMarkdown, figureNumbers, resolveRefs } from '../src/lib/figures';
 import { chapterRole, chapterTerms, citeKey, figureRefsBlock, linkInfo, recommendForChapter, synthesisWritingBlock } from '../src/lib/writing-link';
 import { barSvg, checkPartition, filterItems, methodDistribution, subjectDistribution, synthesisMarkdown, tableCsv, tableMarkdown, tierDistribution, topicList, upset, upsetSvg, venn, vennSvg, yearDistribution, UNCLASSIFIED } from '../src/lib/synth-viz';
-import { FINAL_INPUT_TOKENS, GROUP_MAX, coverageOf, finalContent, fitFinalContent, groupByTopic, materialBlock, planSynthesis, runSynthesis, verifyClaims } from '../src/lib/synthesize';
+import { FINAL_INPUT_TOKENS, FINAL_SCHEMA, TOPIC_SCHEMA, finalSections, GROUP_MAX, coverageOf, finalContent, fitFinalContent, groupByTopic, materialBlock, planSynthesis, runSynthesis, verifyClaims } from '../src/lib/synthesize';
 import obsidianNote from './fixtures/obsidian-real-note.md';
 import v1Storage from './fixtures/v1-storage.json';
 
@@ -2296,6 +2296,58 @@ async function fulltextTests() {
   ok(!r5.completed && r5.reason === 'stale' && /기본 관점/.test(r5.message!) && calls.length === 0 && r5.doc === r1.doc, '기준이 바뀌면 이어서 실행하지 않음 (기존 결과 그대로)');
   const r6 = await runSynthesis({ ...P, defaultView: '짧음' }, targets, doc0, { generate: gen(), save, docs, cost: DEFAULT_COST });
   ok(!r6.completed && r6.reason === 'blocked' && calls.length === 0, '기본 관점 4,000자 미달이면 호출 없이 차단');
+  {
+    // 최종 종합 400(스키마가 너무 복잡함) 회귀: 최종 스키마는 주제별 스키마보다 단순해야 하고 선택 항목·union이 없어야 함
+    const objects = (x: unknown, out: Record<string, unknown>[] = []): Record<string, unknown>[] => {
+      if (x && typeof x === 'object') {
+        const o = x as Record<string, unknown>;
+        if (o.type === 'object') out.push(o);
+        Object.values(o).forEach((v) => objects(v, out));
+      }
+      return out;
+    };
+    const finalObjs = objects(FINAL_SCHEMA);
+    const topicObjs = objects(TOPIC_SCHEMA);
+    ok(finalObjs.length < topicObjs.length && JSON.stringify(FINAL_SCHEMA).length < JSON.stringify(TOPIC_SCHEMA).length, `최종 스키마가 이미 성공한 주제별 스키마보다 작음 (객체 ${finalObjs.length} < ${topicObjs.length})`);
+    ok(finalObjs.every((o) => o.additionalProperties === false && JSON.stringify([...(o.required as string[])].sort()) === JSON.stringify(Object.keys(o.properties as object).sort())) && !/"anyOf"|"oneOf"|"type":\[/.test(JSON.stringify(FINAL_SCHEMA)), '최종 스키마: 모든 객체 additionalProperties:false · 선택 항목 0 · union 0');
+    ok(Object.keys((FINAL_SCHEMA as { properties: object }).properties).join() === 'claims', '최종 스키마는 주장 배열 하나 (영역은 section 값)');
+    const fs1 = finalSections({ claims: [{ section: 'gaps', text: 'a' }, { section: 'nope', text: 'b' }, { section: 'overview', text: 'c' }, null] });
+    ok(fs1.gaps?.length === 1 && fs1.overview?.length === 1 && Object.keys(fs1).length === 2 && finalSections({ overview: [{ text: 'x' }] }).overview?.length === 1, '최종 응답: 새 형식(section) · 알 수 없는 영역 무시 · 이전 형식(영역별 키)도 읽음');
+
+    // 최종 단계에서 실패(HTTP 400 가정) → 주제별 결과는 저장된 채로 남음
+    calls.length = 0;
+    const saved: SynthesisDoc[] = [];
+    let rv = 0;
+    const keep = async (d: SynthesisDoc) => { rv++; const x = { ...d, revision: rv }; saved.push(x); return x; };
+    const topicCount = groupByTopic(targets).length;
+    const failAtFinal = await runSynthesis(P, targets, doc0, { generate: gen({ fail: topicCount + 1 }), save: keep, docs, cost: DEFAULT_COST, costOf: () => 0.001 });
+    const partial = failAtFinal.doc;
+    ok(!failAtFinal.completed && failAtFinal.reason === 'error' && partial.progress.topics.done.length === topicCount && !partial.progress.final && partial.status !== 'done' && calls.filter((c) => c === 'final').length === 1, '최종 단계 오류: 주제별 결과·진행 상태 보존, 최종 미완료');
+    // 이어서 실행 확인: 남은 호출은 최종 1회, 실제 최종 입력으로 계산
+    const rp = planSynthesis(P, targets, partial, DEFAULT_COST);
+    const fitted = fitFinalContent(P, partial, Math.min(FINAL_INPUT_TOKENS, DEFAULT_COST.maxInputTokens))!;
+    ok(rp.calls.length === 1 && rp.calls[0].label === '최종 종합' && rp.calls[0].inputTokens === fitted.tokens && rp.pendingGroups.length === 0 && rp.estimate.calls === 1, '이어서 실행 비용 확인: 남은 최종 1회 · 실제 최종 입력 토큰으로 예상');
+    // 새 형식 응답으로 최종만 재개
+    calls.length = 0;
+    const seenSchemas: unknown[] = [];
+    const genNew: TriageGenerate = async (q) => {
+      calls.push(q.content.includes('주제별 분석 결과') ? 'final' : 'topic');
+      seenSchemas.push(q.schema);
+      const ids = [...q.content.matchAll(/\[(t\d+-[a-z]+-\d+)\]/g)].map((m) => m[1]);
+      return { data: { claims: [
+        { section: 'overview', text: '재개 개요', kind: 'supported', basis: 'papers', evidence: [], from: ids.slice(0, 1) },
+        { section: 'gaps', text: '근거 없는 공백', kind: 'supported', basis: 'papers', evidence: [], from: [] },
+        { section: 'differentiation', text: '연구자 해석', kind: 'inference', basis: 'researcher', evidence: [], from: [] },
+      ] }, model: 'claude-haiku-5-5', usage: { inputTokens: 100, outputTokens: 50 } };
+    };
+    const before = JSON.stringify(partial.topicResults);
+    const usageBefore = partial.usage?.costUsd ?? 0;
+    const resumed = await runSynthesis(P, targets, partial, { generate: genNew, save: keep, docs, cost: DEFAULT_COST, costOf: () => 0.001 });
+    const d = resumed.doc;
+    ok(resumed.completed && calls.join() === 'final' && JSON.stringify(seenSchemas[0]) === JSON.stringify(FINAL_SCHEMA), '이어서 실행: 최종만 1회 호출 (주제별 재호출 없음) · 새 최종 스키마로 요청');
+    ok(JSON.stringify(d.topicResults) === before && d.revision === partial.revision + 1 && d.status === 'done' && d.progress.final && Math.abs((d.usage?.costUsd ?? 0) - usageBefore - 0.001) < 1e-9, '끝난 단계·중간 결과 그대로 · 판 1 증가 · 비용 누적');
+    ok(d.result.overview[0].text === '재개 개요' && (d.result.overview[0].from?.length ?? 0) === 1 && d.result.gaps[0].kind === 'insufficient' && d.result.differentiation[0].basis === 'researcher' && d.result.commonalities.length === 0, '새 형식 최종 결과: 영역별 배치 · 근거 없는 공백은 근거 부족 · 연구자 해석 유지');
+  }
   // 저장소와 함께
   const mem = new Map<string, unknown>();
   const sstore = createSynthesisStore({ local: { get: async (k) => mem.get(k), put: async (k, v) => { mem.set(k, JSON.parse(JSON.stringify(v))); }, del: async (k) => { mem.delete(k); } } });

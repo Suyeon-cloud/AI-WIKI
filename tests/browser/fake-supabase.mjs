@@ -155,6 +155,14 @@ createServer(async (req, res) => {
       });
     }
     // 주제별·최종 종합: 영역마다 주장 1개 — 확인된 인용 그대로 1건 + 원문에 없는 인용 1건 · 공백은 근거 없음
+    if (b.schema?.properties?.claims?.items?.properties?.section) {
+      // 최종 종합(새 형식): 주제별 주장 id를 이어받은 주장을 영역마다 하나씩
+      const topicIds = [...c.matchAll(/^- \[([^\]]+)\][^{]*\{근거 자료: ([^}]*)\}/gm)].map(([, id, ms]) => ({ id, ms: ms.split(', ').filter((x) => x !== '없음') }));
+      const t = topicIds[0];
+      data.claims = b.schema.properties.claims.items.properties.section.enum.map((sec) => sec === 'gaps'
+        ? { section: sec, text: `가상 ${sec}: 분석 범위 안에서 다루지 않은 점`, kind: 'inference', basis: 'papers', evidence: [], from: [] }
+        : { section: sec, text: `가상 최종 ${sec}`, kind: 'supported', basis: sec === 'differentiation' || sec === 'questions' ? 'researcher' : 'papers', evidence: (t?.ms ?? []).slice(0, 1).map((m) => ({ materialId: m, quote: '', supports: 'supports' })), from: t ? [t.id] : [] });
+    }
     if (b.schema?.properties?.commonalities) {
       const isFinal = !!b.schema.properties.commonalities.items?.properties?.from;
       const blocks = [...c.matchAll(/<자료 id="([^"]+)">([\s\S]*?)<\/자료>/g)].map(([, id, body]) => ({ id, quote: (body.match(/원문 확인 인용\([^)]*\): "([^"]+)"/) ?? [])[1] ?? '' }));
@@ -167,7 +175,7 @@ createServer(async (req, res) => {
       };
       for (const k of Object.keys(b.schema.properties)) data[k] = [claim(k)];
     }
-    db.aiCalls[db.aiCalls.length - 1].kind = b.schema?.properties?.results?.items?.properties?.fields ? 'compare' : b.schema?.properties?.commonalities ? (b.schema.properties.commonalities.items?.properties?.from ? 'final' : 'topic') : 'other';
+    db.aiCalls[db.aiCalls.length - 1].kind = b.schema?.properties?.results?.items?.properties?.fields ? 'compare' : b.schema?.properties?.claims?.items?.properties?.section ? 'final' : b.schema?.properties?.commonalities ? (b.schema.properties.commonalities.items?.properties?.from ? 'final' : 'topic') : 'other';
     if (db.aiDelay) await new Promise((r) => setTimeout(r, db.aiDelay));
     if (db.aiFailNext) { db.aiFailNext = 0; res.writeHead(200, { 'content-type': 'application/x-ndjson; charset=utf-8' }); res.end(JSON.stringify({ type: 'error', error: '가상 AI 오류' }) + '\n'); return; }
     res.writeHead(200, { 'content-type': 'application/x-ndjson; charset=utf-8' });

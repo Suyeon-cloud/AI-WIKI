@@ -124,7 +124,28 @@ const sectionsSchema = (sections: SynthSection[], extra?: Record<string, unknown
   properties: Object.fromEntries(sections.map((s) => [s, claimSchema(extra)])),
 });
 export const TOPIC_SCHEMA = sectionsSchema(TOPIC_SECTIONS);
-export const FINAL_SCHEMA = sectionsSchema([...SYNTH_SECTIONS], { from: { type: 'array', items: { type: 'string' } } });
+/**
+ * 최종 종합 스키마: 영역별 키 7개에 같은 주장 구조를 반복하면 구조화 출력 문법이 커져
+ * Claude가 400(스키마가 너무 복잡함)으로 거부할 수 있다. 영역은 section 값으로 받고 주장 배열은 하나만 둔다.
+ * (주제별 스키마(영역 4개)보다 작다. 선택 항목·union 없음)
+ */
+export const FINAL_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['claims'],
+  properties: { claims: claimSchema({ section: { type: 'string', enum: [...SYNTH_SECTIONS] }, from: { type: 'array', items: { type: 'string' } } }) },
+};
+/** 최종 응답 → 영역별 주장 (새 형식: claims[].section, 이전 형식: 영역별 키 — 둘 다 읽음) */
+export function finalSections(data: unknown): Partial<Record<SynthSection, unknown[]>> {
+  const d = data && typeof data === 'object' ? (data as Record<string, unknown>) : {};
+  if (!Array.isArray(d.claims)) return d as Partial<Record<SynthSection, unknown[]>>;
+  const out: Partial<Record<SynthSection, unknown[]>> = {};
+  for (const c of d.claims) {
+    const s = c && typeof c === 'object' ? (c as { section?: unknown }).section : undefined;
+    if (typeof s === 'string' && (SYNTH_SECTIONS as readonly string[]).includes(s)) (out[s as SynthSection] ??= []).push(c);
+  }
+  return out;
+}
 
 const brief = (p: Project) => `논문 주제: ${p.topic}\n핵심 키워드: ${p.keywords.join(', ')}\n[연구자의 기본 관점 — 연구자 해석, 논문 내용 아님]\n${p.defaultView}`;
 
@@ -139,7 +160,7 @@ export function finalContent(p: Project, doc: SynthesisDoc, perSection = Infinit
       return `## 주제 '${t.topic}' (자료 ${t.materialIds.length}건: ${t.materialIds.join(', ')})\n${claims.join('\n')}`;
     })
     .join('\n\n');
-  return `${brief(p)}\n\n아래는 주제별 분석 결과다 (각 주장 앞 [id]). 이를 종합해 개요·공통점·차이점·연구 동향·연구 공백·내 연구의 차별성·연구 질문을 작성하라.\n- 주제별 주장을 이어받으면 from에 그 [id]를 넣는다 (근거가 그대로 이어진다).\n- 내 연구의 차별성·연구 질문은 연구자의 기본 관점과 분석 문헌을 비교한 해석이므로 basis를 밝힌다.\n\n${topics}`;
+  return `${brief(p)}\n\n아래는 주제별 분석 결과다 (각 주장 앞 [id]). 이를 종합해 개요·공통점·차이점·연구 동향·연구 공백·내 연구의 차별성·연구 질문을 작성하라.\n- 주제별 주장을 이어받으면 from에 그 [id]를 넣는다 (근거가 그대로 이어진다).\n- 내 연구의 차별성·연구 질문은 연구자의 기본 관점과 분석 문헌을 비교한 해석이므로 basis를 밝힌다.\n- 주장은 claims 배열에 넣고 section에 영역을 쓴다: ${SYNTH_SECTIONS.map((s) => `${s}=${SECTION_LABEL[s]}`).join(', ')}\n\n${topics}`;
 }
 
 /** 최종 종합 입력을 한도 안으로: 주제별 영역당 주장 수를 줄여 본다. 1개씩으로도 넘으면 null */
@@ -245,7 +266,11 @@ export function planSynthesis(p: Project, targets: Material[], doc: SynthesisDoc
   const groups = fitGroups(p, groupByTopic(targets), ms);
   const pendingGroups = groups.filter((g) => !doc.progress.topics.done.includes(g.key));
   const calls: CallPlan[] = pendingGroups.map((g, i) => ({ label: `주제별 분석 ${i + 1}/${pendingGroups.length} (${g.topic}, ${g.materialIds.length}건)`, inputTokens: estimateTokens(SYNTH_SYSTEM + JSON.stringify(TOPIC_SCHEMA) + topicContent(p, g, ms)), maxOutputTokens: TOPIC_OUT_TOKENS }));
-  if (!doc.progress.final) calls.push({ label: '최종 종합', inputTokens: estimateTokens(SYNTH_SYSTEM + JSON.stringify(FINAL_SCHEMA) + brief(p)) + groups.length * Math.round(TOPIC_OUT_TOKENS * 0.6), maxOutputTokens: FINAL_OUT_TOKENS });
+  if (!doc.progress.final) {
+    // 주제별이 모두 끝났으면(최종만 남은 이어서 실행) 실제로 보낼 최종 입력으로, 아니면 주제별 출력으로 어림
+    const fitted = !pendingGroups.length ? fitFinalContent(p, doc, Math.min(FINAL_INPUT_TOKENS, cost.maxInputTokens)) : null;
+    calls.push({ label: '최종 종합', inputTokens: fitted ? fitted.tokens : estimateTokens(SYNTH_SYSTEM + JSON.stringify(FINAL_SCHEMA) + brief(p)) + groups.length * Math.round(TOPIC_OUT_TOKENS * 0.6), maxOutputTokens: FINAL_OUT_TOKENS });
+  }
   return { blocked: viewBlockReason(p.defaultView, 'AI 분석'), groups, pendingGroups, final: !doc.progress.final, calls, estimate: estimate(doc.model, calls, cost) };
 }
 
@@ -327,7 +352,7 @@ export async function runSynthesis(
       return { completed: false, reason: o.signal?.aborted ? 'stopped' : 'error', message: e instanceof Error ? e.message : String(e), doc };
     }
     const inherited = new Map(doc.topicResults.flatMap((t) => TOPIC_SECTIONS.flatMap((s) => (t.result[s] ?? []).map((c) => [c.id, c] as const))));
-    const data = (res.data ?? {}) as Record<string, unknown>;
+    const data = finalSections(res.data);
     const result = emptyResult();
     for (const s of SYNTH_SECTIONS) {
       result[s] = verifyClaims(data[s], `f-${s}`, allowed, ms, docs, inherited);

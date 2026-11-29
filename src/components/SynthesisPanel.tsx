@@ -42,7 +42,8 @@ export function SynthesisPanel({ project, materials, picked, unsavedView }: { pr
   const finals = useMemo(() => new Set(finalSelectedIds(materials)), [materials]);
   const [scope, setScope] = useState<'final' | 'picked'>(finals.size ? 'final' : 'picked');
   const [run, setRun] = useState<RunState>({ running: false, stage: '' });
-  const [confirm, setConfirm] = useState<null | { docs: Map<string, FullTextDoc> }>(null);
+  /** 실행 확인 (resume이 있으면 이어서 실행: 남은 단계만) */
+  const [confirm, setConfirm] = useState<null | { docs: Map<string, FullTextDoc>; resume?: SynthesisDoc }>(null);
   const [view, setView] = useState<SynthesisDoc | null>(null);
   const [draft, setDraft] = useState<{ id: string; text: string } | null>(null);
   const ctrl = useRef<AbortController | null>(null);
@@ -159,7 +160,7 @@ export function SynthesisPanel({ project, materials, picked, unsavedView }: { pr
   async function resume(meta: SynthesisMeta) {
     const d = await store().then((s) => s.load(userId, meta)).catch(() => undefined);
     if (!d) return toast('이 결과의 본문을 찾지 못했습니다.', 'error');
-    await execute(await loadDocs(latest.current.filter((m) => d.materialIds.includes(m.id))), d);
+    setConfirm({ docs: await loadDocs(latest.current.filter((m) => d.materialIds.includes(m.id))), resume: d });
   }
   async function retryCloud(meta: SynthesisMeta) {
     const m = await store().then((s) => s.retryCloud(userId, meta));
@@ -185,8 +186,10 @@ export function SynthesisPanel({ project, materials, picked, unsavedView }: { pr
   const viewMeta = view ? metas.find((m) => m.id === view.id) : undefined;
   const viewState = view ? synthesisState(view, synthesisCriteria(project, latest.current.filter((m) => view.materialIds.includes(m.id)), view.model, view.promptVersion)) : null;
 
-  const plan = confirm ? planCompare(targets, project, model, cost, confirm.docs) : null;
-  const sPlan = confirm ? planSynthesis(project, targets, newSynthesisDoc(project, targets, model, 'preview'), cost) : null;
+  const plan = confirm && !confirm.resume ? planCompare(targets, project, model, cost, confirm.docs) : null;
+  const sPlan = confirm && !confirm.resume ? planSynthesis(project, targets, newSynthesisDoc(project, targets, model, 'preview'), cost) : null;
+  const rDoc = confirm?.resume;
+  const rPlan = rDoc ? planSynthesis(project, latest.current.filter((m) => rDoc.materialIds.includes(m.id)), rDoc, cost) : null;
   const allCalls = plan && sPlan ? [...plan.calls, ...sPlan.calls] : [];
 
   return (
@@ -325,6 +328,23 @@ export function SynthesisPanel({ project, materials, picked, unsavedView }: { pr
           blocked={blocked ?? undefined}
           onClose={() => setConfirm(null)}
           onConfirm={() => void execute(confirm.docs)}
+        />
+      )}
+
+      {confirm && rDoc && rPlan && (
+        <CostConfirm
+          title="이어서 실행 확인 — 남은 단계만"
+          estimate={{ ...rPlan.estimate, overTokens: rPlan.calls.some((c) => c.inputTokens > cost.maxInputTokens) }}
+          settings={cost}
+          notes={[
+            `남은 호출 ${rPlan.calls.length}회: ${rPlan.calls.map((c) => c.label).join(' · ') || '없음'}`,
+            `끝난 단계는 다시 부르지 않습니다: 주제별 ${rDoc.progress.topics.done.length}/${rPlan.groups.length}${rDoc.progress.final ? ' · 최종 완료' : ''} (비교 카드는 이어서 실행에서 만들지 않음)`,
+            `모델 ${modelLabel(rDoc.model)} (처음 실행한 모델 그대로) · 지금까지 사용 ${usd(rDoc.usage?.costUsd ?? 0)}`,
+            '이미 보낸 요청은 비용이 발생할 수 있습니다.',
+          ]}
+          blocked={rPlan.blocked ?? (rPlan.calls.length ? undefined : '남은 단계가 없습니다.')}
+          onClose={() => setConfirm(null)}
+          onConfirm={() => void execute(confirm.docs, rDoc)}
         />
       )}
     </>

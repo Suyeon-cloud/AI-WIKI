@@ -16,6 +16,7 @@ export function upstreamError(e) {
     message = 'Claude API 결제·크레딧·지출 한도를 확인해 주세요. Claude 채팅 구독과 API 사용 요금은 별개입니다.';
   else if (status === 403) message = '이 API 키에는 요청한 모델을 사용할 권한이 없습니다. Claude Console의 조직·워크스페이스 권한을 확인해 주세요.';
   else if (status === 404) message = '요청한 Claude 모델 또는 API 경로를 찾지 못했습니다. 앱의 모델 설정과 계정의 모델 접근 여부를 확인해야 합니다.';
+  else if (status === 400 && /schema.*(too complex|compil)|grammar/.test(raw)) message = 'Claude가 앱이 요청한 응답 형식(구조화 출력 스키마)이 너무 복잡하다고 거부했습니다. 앱의 응답 형식 설정을 점검해야 합니다.';
   else if (status === 400) message = 'Claude가 앱의 요청 형식이나 옵션을 받아들이지 못했습니다. 앱의 요청 설정을 점검해야 하며, 키 오류로 단정할 수 없습니다.';
   else if (status === 413) message = 'Claude 요청 자료가 너무 큽니다. 대상 자료나 PDF 범위를 줄여 주세요.';
   else if (status === 429) message = 'Claude 요청량 또는 사용 한도에 도달했습니다. API 사용 한도와 크레딧을 확인하고 잠시 후 다시 시도해 주세요.';

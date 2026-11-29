@@ -96,6 +96,7 @@ for (const [status, raw, expected] of [
   [401,'private-test-secret','인증'], [402,'private-test-secret','크레딧'],
   [400,'Your credit balance is too low. private-test-secret','크레딧'],
   [400,'max_tokens option invalid private-test-secret','요청 형식'],
+  [400,'Schema is too complex for compilation. private-test-secret','응답 형식'],
   [403,'private-test-secret','권한'], [404,'private-test-secret','모델'],
   [429,'private-test-secret','사용 한도'],[529,'private-test-secret','혼잡'],[500,'private-test-secret','서버'],
 ]) {
