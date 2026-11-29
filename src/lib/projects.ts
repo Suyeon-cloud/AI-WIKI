@@ -15,6 +15,7 @@ import {
   type ThesisDraft,
 } from '../types';
 import { uid } from './utils';
+import { normFigures } from './figures';
 
 type Obj = Record<string, unknown>;
 const isObj = (x: unknown): x is Obj => typeof x === 'object' && x !== null && !Array.isArray(x);
@@ -157,6 +158,10 @@ export function normalizeThesis(x: unknown): ThesisDraft | null {
     stash: isObj(x.stash)
       ? { chapters: listOf(x.stash.chapters, normalizeChapter), abstractKo: str(x.stash.abstractKo) ?? '', abstractEn: str(x.stash.abstractEn) ?? '', keywordsEn: str(x.stash.keywordsEn) ?? '' }
       : undefined,
+    ...(Array.isArray(x.figures) && normFigures(x.figures).length ? { figures: normFigures(x.figures) } : {}),
+    ...(isObj(x.synthesisLink) && typeof x.synthesisLink.id === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(x.synthesisLink.id)
+      ? { synthesisLink: { id: x.synthesisLink.id, ...(typeof x.synthesisLink.ackKey === 'string' ? { ackKey: x.synthesisLink.ackKey.slice(0, 80) } : {}) } }
+      : {}),
   };
 }
 

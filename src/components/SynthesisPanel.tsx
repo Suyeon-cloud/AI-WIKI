@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { SYNTH_SECTIONS, type Claim, type EvidenceRef, type Material, type Project, type SynthesisDoc, type SynthesisMeta } from '../types';
+import { SYNTH_SECTIONS, type ThesisFigure, type Claim, type EvidenceRef, type Material, type Project, type SynthesisDoc, type SynthesisMeta } from '../types';
 import { useStore } from '../store';
 import { authUser } from '../lib/auth';
 import { generate } from '../lib/ai';
@@ -16,6 +16,7 @@ import { CostConfirm, ModelSelect, useCostSettings } from './CostConfirm';
 import { Card, Empty, StatusBadge } from './ui';
 import { SynthesisVisuals } from './SynthesisVisuals';
 import { dedupeEvidence, evidenceWhere } from '../lib/synth-viz';
+import { MAX_FIGURES } from '../lib/figures';
 import { useNav } from './ProjectDialog';
 
 const KIND = { supported: ['근거로 뒷받침', 'ok-tag'], inference: ['추론', 'chip'], insufficient: ['근거 부족', 'warn-tag'] } as const;
@@ -292,6 +293,18 @@ export function SynthesisPanel({ project, materials, picked, unsavedView }: { pr
               dispatch({ type: 'addOutput', output: { id: uid(), projectId: project.id, kind: '종합 분석', title: viewMeta?.title ?? '종합 분석', createdAt: new Date().toISOString(), model: view.model, content: md, materialIds: view.materialIds, viewHash: view.criteriaParts.view } });
               dispatch({ type: 'log', event: { projectId: project.id, kind: '분석', text: `종합 분석 결과를 AI 결과물 기록에 저장 (${view.materialIds.length}편)` } });
               toast('AI 결과물 기록에 저장했습니다. 분석 기록 탭에서 Drive·Obsidian으로 보낼 수 있습니다.', 'success');
+            }}
+            onRegister={(f) => {
+              const th = state.theses.find((x) => x.projectId === project.id);
+              const list = th?.figures ?? [];
+              if (list.length >= MAX_FIGURES) return toast(`논문 표·그림은 ${MAX_FIGURES}개까지 등록할 수 있습니다.`, 'error');
+              const at = new Date().toISOString();
+              const fig: ThesisFigure = {
+                id: uid(), kind: f.kind, caption: f.caption, format: f.format, content: f.content, createdAt: at, updatedAt: at,
+                source: { synthesisId: view.id, synthesisTitle: viewMeta?.title ?? view.id, view: f.view, snapshotAt: view.snapshot?.at ?? view.createdAt, ...(viewState?.state === 'stale' ? { stale: viewState.changed } : {}), ...(f.filterNote ? { filterNote: f.filterNote } : {}) },
+              };
+              dispatch({ type: 'thesis', projectId: project.id, patch: { figures: [...list, fig] } });
+              toast(`논문 ${f.kind === '표' ? '표로' : '그림으로'} 등록했습니다. AI 집필 › 표·그림에서 장을 고르고 캡션을 다듬으세요.`, 'success');
             }}
             toast={(m, tone) => toast(m, tone ?? 'success')}
           />

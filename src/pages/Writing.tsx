@@ -22,6 +22,9 @@ import { OutputList } from '../components/Outputs';
 import { useNav } from '../components/ProjectDialog';
 import { useConnections } from '../components/Sidebar';
 import { HwpxTemplateCheck } from '../components/HwpxTemplateCheck';
+import { ChapterRecsCard, FiguresCard, SynthesisLinkCard, useInsertAtCursor, useSynthesisLink } from '../components/WritingLink';
+import { figureRefsBlock, synthesisWritingBlock } from '../lib/writing-link';
+import { captionChapters, figureNumbers, resolveRefs } from '../lib/figures';
 
 /** 스킬 파일의 frontmatter를 뺀 본문 = AI 집필 시스템 지침 */
 const SKILL = SKILL_MD.replace(/^---[\s\S]*?---\s*/, '');
@@ -55,7 +58,7 @@ const refLine = (m: Material) => {
 };
 
 export function Writing() {
-  const { dispatch, toast } = useStore();
+  const { state, dispatch, toast } = useStore();
   const { project, materials, outputs, thesis } = useProject();
   const nav = useNav();
   const conn = useConnections();
@@ -80,9 +83,11 @@ export function Writing() {
   const basis = useMemo(() => materials.filter((m) => t?.materialIds.includes(m.id)), [materials, t?.materialIds]);
   // 인용 점검: 참고문헌 = 출력에 들어가는 목록(근거 자료 중 서지 완성)과 같은 기준
   const citeReport = useMemo(
-    () => (t ? checkCitations(t.chapters, materials, new Set(basis.filter((m) => checkBib(m).complete).map((m) => m.id)), new Set(basis.map((m) => m.id))) : null),
-    [t?.chapters, materials, basis],
+    () => (t ? checkCitations([...t.chapters, ...captionChapters(t.figures ?? [])], materials, new Set(basis.filter((m) => checkBib(m).complete).map((m) => m.id)), new Set(basis.map((m) => m.id))) : null),
+    [t?.chapters, t?.figures, materials, basis],
   );
+  const link = useSynthesisLink(project ?? null, materials, t ?? null, state.syntheses ?? []);
+  const editor = useInsertAtCursor();
   const insights = outputs.filter((o) => o.kind === '전체 분석');
 
   if (!project || !t)
@@ -185,13 +190,17 @@ export function Writing() {
 [관련 원문 근거 — 근거 자료 원문에서 이 장과 관련된 부분만 발췌. 인용할 때는 해당 자료의 (저자, 연도)로 표시]
 ${ev.block}
 ` : '';
+    const syn = link.info?.usable ? synthesisWritingBlock(link.info, c, basis) : null;
+    const synthText = syn?.block ? `\n${syn.block}\n` : '';
+    const figText = figureRefsBlock(c, t!.figures ?? []);
+    const extra = `${synthText}${figText ? `\n${figText}\n` : ''}`;
     const cost = loadCost(userId);
-    const draftTokens = estimateTokens(context() + evidenceText + others);
+    const draftTokens = estimateTokens(context() + evidenceText + extra + others);
     if (draftTokens > cost.maxInputTokens && !window.confirm(`이번 장 쓰기의 예상 입력이 약 ${draftTokens.toLocaleString()} 토큰으로 한도(${cost.maxInputTokens.toLocaleString()})를 넘습니다. 계속할까요?`)) return false;
     try {
       const { data, model, usage } = await call<{ text: string; citedIds: string[]; todo: string[] }>(`ch:${c.id}`, {
         content: `${context()}
-${evidenceText}
+${evidenceText}${extra}
 ${others ? `[이미 쓴 다른 장 (앞부분)]\n${others}\n` : ''}
 [이번에 쓸 장] ${c.title}
 [절 구성] ${c.sections.filter((s) => s.trim()).join(' / ') || '(절을 적절히 구성)'}
@@ -202,7 +211,7 @@ ${others ? `[이미 쓴 다른 장 (앞부분)]\n${others}\n` : ''}
         maxTokens: 32000,
       });
       setChapter(c.id, { text: data.text, citedIds: data.citedIds });
-      if (usage) toast(`${c.title} 초안 완료 · 입력 ${usage.inputTokens.toLocaleString()} / 출력 ${usage.outputTokens.toLocaleString()} 토큰 · 추정 ${usd(usageCost(model || aiWritingModel(), usage, cost.prices))}${ev.materials ? ` · 원문 근거 ${ev.materials}건 활용` : ''}`, 'info');
+      if (usage) toast(`${c.title} 초안 완료 · 입력 ${usage.inputTokens.toLocaleString()} / 출력 ${usage.outputTokens.toLocaleString()} 토큰 · 추정 ${usd(usageCost(model || aiWritingModel(), usage, cost.prices))}${ev.materials ? ` · 원문 근거 ${ev.materials}건 활용` : ''}${syn?.claims ? ` · 종합 분석 주장 ${syn.claims}건 연계` : ''}`, 'info');
       setTodo((x) => ({ ...x, [c.id]: data.todo }));
       dispatch({
         type: 'addOutput',
@@ -246,6 +255,9 @@ ${others ? `[이미 쓴 다른 장 (앞부분)]\n${others}\n` : ''}
   const refs = sortForStyle(basis.filter((m) => checkBib(m).complete), 'APA 7');
   const missingBib = basis.filter((m) => !checkBib(m).complete);
 
+  const figNums = figureNumbers(t.chapters, t.figures ?? [], t.docType ?? '학위논문');
+  const withNumbers = (text: string) => resolveRefs(text, figNums, t!.figures ?? []);
+
   function doc(): ThesisDoc {
     return {
       degree: project!.degree,
@@ -263,7 +275,7 @@ ${others ? `[이미 쓴 다른 장 (앞부분)]\n${others}\n` : ''}
       keywordsKo: project!.keywords,
       abstractEn: t!.abstractEn,
       keywordsEn: t!.keywordsEn,
-      chapters: t!.chapters.map((c) => ({ title: c.title, text: c.text })),
+      chapters: t!.chapters.map((c) => ({ title: c.title, text: withNumbers(c.text) })),
       references: refs.map(refLine),
       docType: t!.docType ?? '학위논문',
       journal: t!.journalName,
@@ -285,7 +297,7 @@ ${others ? `[이미 쓴 다른 장 (앞부분)]\n${others}\n` : ''}
       createdAt: new Date().toISOString(),
       model: aiModelLabel(aiWritingModel()),
       viewHash: viewHash(project!.defaultView),
-      content: `# ${title}\n\n${t!.chapters.map((c) => `## ${c.title}\n\n${c.text}`).join('\n\n')}\n\n## 참고문헌\n${refs.map((m) => `- ${refLine(m)}`).join('\n')}`,
+      content: `# ${title}\n\n${t!.chapters.map((c) => `## ${c.title}\n\n${withNumbers(c.text)}`).join('\n\n')}\n\n## 참고문헌\n${refs.map((m) => `- ${refLine(m)}`).join('\n')}`,
       materialIds: basis.map((m) => m.id),
     };
     if (!toDrive) {
@@ -406,6 +418,8 @@ ${others ? `[이미 쓴 다른 장 (앞부분)]\n${others}\n` : ''}
             </label>
           </Card>
 
+          <SynthesisLinkCard link={link} set={set} basis={basis} chapter={chapter} />
+
           <Card
             title="목차"
             extra={
@@ -478,7 +492,7 @@ ${others ? `[이미 쓴 다른 장 (앞부분)]\n${others}\n` : ''}
                   </label>
                 </div>
                 <p className="muted small">형식: 절은 <code>## 1. 제목</code>, 항은 <code>### 1) 제목</code>, 문단은 한 줄에 하나 — 이 형식대로 HWPX 문단 모양이 정해집니다. 직접 고쳐 써도 됩니다.</p>
-                <textarea className="editor" value={chapter.text} onChange={(e) => setChapter(chapter.id, { text: e.target.value })} placeholder={'## 1. 연구의 필요성 및 목적\n본문 문단…'} />
+                <textarea ref={editor.ref} onSelect={editor.remember} onKeyUp={editor.remember} onClick={editor.remember} className="editor" value={chapter.text} onChange={(e) => setChapter(chapter.id, { text: e.target.value })} placeholder={'## 1. 연구의 필요성 및 목적\n본문 문단…'} />
                 {sectionsOf(chapter.text).length > 0 && <p className="muted small">절: {sectionsOf(chapter.text).join(' · ')}</p>}
                 {todo[chapter.id]?.length ? (
                   <div className="notice">
@@ -490,6 +504,8 @@ ${others ? `[이미 쓴 다른 장 (앞부분)]\n${others}\n` : ''}
             )}
           </Card>
 
+          {chapter && <ChapterRecsCard chapter={chapter} materials={materials} basisIds={new Set(t.materialIds)} info={link.info} onAdd={(ids) => { set({ materialIds: [...new Set([...t.materialIds, ...ids])] }); toast(`근거 자료에 ${ids.length}건 추가했습니다.`); }} />}
+
           <Card title="국문초록 · ABSTRACT" extra={<button className="btn btn-sm btn-ai" onClick={makeAbstract} disabled={!!busy}>{busy === 'abstract' ? '작성 중…' : 'AI로 초록 쓰기'}</button>}>
             <div className="form-grid">
               <label className="span-2">국문초록<textarea rows={4} value={t.abstractKo} onChange={(e) => set({ abstractKo: e.target.value })} /></label>
@@ -498,7 +514,16 @@ ${others ? `[이미 쓴 다른 장 (앞부분)]\n${others}\n` : ''}
             </div>
           </Card>
 
-          {citeReport && <CiteCheckCard report={citeReport} chapters={t.chapters} onFix={() => nav.go('references')} />}
+          {citeReport && <CiteCheckCard report={citeReport} chapters={[...t.chapters, ...captionChapters(t.figures ?? [])]} onFix={() => nav.go('references')} />}
+          <FiguresCard
+            thesis={t}
+            set={set}
+            chapters={t.chapters}
+            activeId={chapter?.id ?? null}
+            docType={t.docType ?? '학위논문'}
+            title={title}
+            onInsert={(token) => chapter && editor.insert(token, chapter.text, (next) => setChapter(chapter.id, { text: next }))}
+          />
           <FootnoteCard chapters={t.chapters} />
 
           <Card title={isJournal ? '출력 — 학술지 투고 원고 HWPX' : '출력 — 한국외대 학위논문 서식 HWPX'}>

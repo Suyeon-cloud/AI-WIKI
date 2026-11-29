@@ -42,10 +42,12 @@ import { PAPER_MAX_TOKENS, autoSectionIds, cacheHit, collectionRequest, compactB
 import { planTranscriptEnrich, summarizeTranscript, transcriptPatch, type YtField } from '../src/lib/yt-enrich';
 import { buildThesisHwpx, thesisXml, zipStore, type ThesisDoc } from '../src/lib/hwpx';
 import sampleThesis from '../.claude/skills/hufs-thesis-writing/examples/sample-thesis.json';
-import type { Analysis, AppState, Bib, CompareCard, Material, Project, SynthesisDoc } from '../src/types';
+import type { Analysis, AppState, Bib, CompareCard, Material, Project, SynthesisDoc, ThesisChapter, ThesisFigure } from '../src/types';
 import { claimSupport, effectiveResult, emptyResult, newSynthesisDoc, normClaim, normCompare, normSynthesisDoc, orphanPaths, rehomeSyntheses, revertClaimEdit, setClaimEdit, synthesisCriteria, synthesisPath, synthesisState, trashProjectSyntheses } from '../src/lib/synthesis';
 import { createSynthesisStore, SynthesisConflictError } from '../src/lib/synthesis-store';
 import { effectiveCompare, parseCompareBatch, planCompare, runCompare, setCompareEdit } from '../src/lib/compare';
+import { captionChapters, checkFigures, figureLists, figureListsMarkdown, figureNumbers, resolveRefs } from '../src/lib/figures';
+import { chapterRole, chapterTerms, citeKey, figureRefsBlock, linkInfo, recommendForChapter, synthesisWritingBlock } from '../src/lib/writing-link';
 import { barSvg, checkPartition, filterItems, methodDistribution, subjectDistribution, synthesisMarkdown, tableCsv, tableMarkdown, tierDistribution, topicList, upset, upsetSvg, venn, vennSvg, yearDistribution, UNCLASSIFIED } from '../src/lib/synth-viz';
 import { FINAL_INPUT_TOKENS, GROUP_MAX, coverageOf, finalContent, fitFinalContent, groupByTopic, materialBlock, planSynthesis, runSynthesis, verifyClaims } from '../src/lib/synthesize';
 import obsidianNote from './fixtures/obsidian-real-note.md';
@@ -2396,6 +2398,114 @@ function synthVizTests() {
   ok(dmd.includes('시각화 자료 v1 [초록] — 문구 일치') && !dmd.includes('초록 · 초록') && (dmd.match(/근거: 시각화 자료 v1/g) ?? []).length === 1, '근거 표시: 출처와 같은 절 이름 생략 · 같은 자료의 인용 없는 근거 중복 제거');
 }
 
+/* ───────── 17-25. 집필 연계 · 그림·표 관리 ───────── */
+function writingLinkTests() {
+  section('17-25. 집필 연계: 장별 추천 · 종합 분석 근거 · 이전 기준 · 그림·표 번호·목차·참조 점검 · 저장 복원');
+  // 그림·표 번호 (기존 집필 지침: 학위논문 '표 Ⅱ-1', 학술지 '표 1')
+  const at = '2026-11-29T00:00:00.000Z';
+  const src = { synthesisId: 'synW', synthesisTitle: '종합', view: 'table', snapshotAt: at };
+  const fig = (id: string, kind: '표' | '그림', chapterId?: string, caption = `${id} 캡션`): ThesisFigure => ({ id, kind, caption, ...(chapterId ? { chapterId } : {}), format: kind === '표' ? 'markdown' : 'svg', content: kind === '표' ? '| a |\n|---|' : '<svg xmlns="http://www.w3.org/2000/svg"></svg>', source: src, createdAt: at, updatedAt: at });
+  const chs: ThesisChapter[] = [
+    { id: 'c1', title: 'Ⅰ. 서론', sections: [], text: '서론에서 [[표:t3]]를 본다.' },
+    { id: 'c2', title: 'Ⅱ. 이론적 배경', sections: [], text: '먼저 [[표:t2]]와 [[그림:g1]]을 보고, 다음 [[표:t1]]. 없는 항목 [[표:gone]]. 배치 전 [[그림:u1]]. AI 자리 [표 Ⅱ-9] 제목' },
+    { id: 'c3', title: '맺는 장', sections: [], text: '' },
+  ];
+  const figs = [fig('t1', '표', 'c2'), fig('t2', '표', 'c2'), fig('g1', '그림', 'c2'), fig('t3', '표', 'c1'), fig('u1', '그림'), fig('t4', '표', 'c3', ''), { ...fig('s1', '그림', 'c3'), source: { ...src, stale: ['분류·주제'] } }];
+  const nums = figureNumbers(chs, figs);
+  ok(nums.get('t2')!.label === '표 Ⅱ-1' && nums.get('t1')!.label === '표 Ⅱ-2' && nums.get('g1')!.label === '그림 Ⅱ-1' && nums.get('t3')!.label === '표 Ⅰ-1', '학위논문: 장 번호-장 안 순번 · 본문에 처음 참조된 순서');
+  ok(nums.get('t4')!.label === '표 Ⅲ-1' && !nums.has('u1'), '장 번호가 없는 장은 순서로 · 배치 전 항목은 번호 없음');
+  const jn = figureNumbers(chs, figs, '학술지논문');
+  ok(jn.get('t3')!.label === '표 1' && jn.get('t2')!.label === '표 2' && jn.get('t1')!.label === '표 3' && jn.get('g1')!.label === '그림 1', '학술지: 전체 순번');
+  const resolved = resolveRefs(chs[1].text, nums, figs);
+  ok(resolved.includes('먼저 [표 Ⅱ-1]와 [그림 Ⅱ-1]') && resolved.includes('다음 [표 Ⅱ-2]') && resolved.includes('[확인 필요: 등록되지 않은 표]') && resolved.includes('[확인 필요: 그림 배치 전]') && !resolved.includes('[['), '출력: 참조 → 번호 · 없는/배치 전 항목은 확인 표시');
+  const lists = figureLists(chs, figs);
+  ok(lists.표.map((x) => x.label).join() === '표 Ⅰ-1,표 Ⅱ-1,표 Ⅱ-2,표 Ⅲ-1' && lists.그림.map((x) => x.label).join() === '그림 Ⅱ-1,그림 Ⅲ-1' && lists.unplaced.map((f) => f.id).join() === 'u1', '그림·표 목차: 장·번호 순 · 배치 전 제외');
+  const lmd = figureListsMarkdown(chs, figs);
+  ok(lmd.includes('## 표 목차') && lmd.includes('- [표 Ⅱ-2] t1 캡션') && lmd.includes('- [표 Ⅲ-1] (캡션 없음)') && lmd.includes('학교 서식을 확인해 정합니다'), '목차 Markdown: 학교 서식은 확정하지 않음을 표시');
+  const iss = checkFigures(chs, figs);
+  const has = (k: string, id?: string) => iss.some((x) => x.kind === k && (!id || x.id === id));
+  ok(has('등록되지 않은 항목 참조', 'gone') && has('배치 전 항목 참조', 'u1') && has('번호 자리 표시만 있음') && has('본문 참조 없음', 't4') && has('장 배치 전', 'u1') && has('캡션 없음', 't4') && has('이전 기준 자료', 's1'), '참조 점검: 없는 항목·배치 전·자리 표시·미사용·캡션 없음·이전 기준');
+  ok(!has('본문 참조 없음', 't1') && !has('본문 참조 없음', 't3'), '본문에서 참조한 항목은 미사용 아님');
+
+  // 저장·복원 (기존 원고 보존)
+  const raw = { projectId: 'PW', titleKo: '원고', chapters: chs, materialIds: ['a'], figures: [...figs, figs[0], { ...fig('bad', '그림'), content: '<script>x</script>' }, { ...fig('k', '표'), kind: '도표' }], synthesisLink: { id: 'synW', ackKey: 'KEY' } };
+  const th = normalizeThesis(JSON.parse(JSON.stringify(raw)))!;
+  ok(th.figures!.length === figs.length && th.figures!.every((f) => f.id !== 'bad' && f.id !== 'k') && th.synthesisLink?.ackKey === 'KEY' && th.chapters[1].text === chs[1].text, '원고 저장 형식: 표·그림·연계 보존 · 중복·잘못된 항목 제거 · 본문 그대로');
+  const old = normalizeThesis({ projectId: 'PW', titleKo: '옛 원고', chapters: [{ id: 'a', title: 'Ⅰ', text: 'x' }] })!;
+  ok(!('figures' in old) && !('synthesisLink' in old) && old.chapters[0].text === 'x', '이전 원고는 새 항목 없이 그대로');
+  const PW = normalizeProject({ id: 'PW', name: '집필', topic: '이미지 큐레이션', keywords: ['큐레이션'], defaultView: '가'.repeat(4100), triageTopics: ['이미지', '영상'], createdAt: '2026-01-01T00:00:00.000Z' })!;
+  const stW = { materials: [], settings: normalizeSettings({}), writing: DEFAULT_WRITING, selectedId: null, projects: [PW], currentProjectId: 'PW', events: [], aiOutputs: [], theses: [th] } as AppState;
+  const backW = parseFullState(JSON.parse(JSON.stringify(buildBackup(stW))));
+  ok(JSON.stringify(backW.state.theses[0].figures) === JSON.stringify(th.figures) && backW.state.theses[0].chapters[1].text === chs[1].text, '백업 → 복원: 원고·표·그림 그대로');
+
+  // 연계 상태 (이전 기준은 자동 사용 금지)
+  const tri = (topics: string[], tier = '핵심') => ({ ai: { tier, score: 80, topics, reason: 'r', basis: 'abstract', key: 'k', viewHash: 'v', at: '2026-11-20T00:00:00Z' } });
+  const wm = (id: string, title: string, extra: Record<string, unknown>) => normalizeMaterial({ id, title, sourceType: 'PDF', createdAt: '2026-11-01T00:00:00.000Z', projectId: 'PW', abstract: `${title}에 관한 연구이다. 학습자 몰입이 높아졌다는 결과를 보고하였다.`, ...extra })!;
+  const M = [
+    wm('w1', '이미지 큐레이션 수업 연구', { triage: tri(['이미지']), bib: { author: '홍길동; 김철수', year: '2021', publisher: '학회' } }),
+    wm('w2', '영상 활용 사례', { triage: tri(['영상']), keywords: ['큐레이션'], bib: { author: 'Smith, John', year: '2020', publisher: 'J' } }),
+    wm('w3', '무관한 자료', { triage: tri(['기타'], '관련성 낮음') }),
+    wm('w4', '이미지 생성 AI', { origin: 'AI 생성 자료' }),
+    wm('w5', '음악 교육', {}),
+  ];
+  const base = newSynthesisDoc(PW, M.slice(0, 3), 'claude-haiku-5-5', 'synW', new Date(at));
+  const ev = (id: string, match: 'exact' | 'unchecked', quote?: string) => ({ materialId: id, ...(quote ? { quote } : {}), match, support: 'supports' as const, source: 'abstract' as const });
+  const doc = setClaimEdit(setClaimEdit({
+    ...base,
+    status: 'done' as const,
+    result: {
+      ...base.result,
+      commonalities: [
+        { id: 'a1', text: '큐레이션 수업은 몰입을 높였다', kind: 'supported' as const, basis: 'papers' as const, evidence: [ev('w1', 'exact', '학습자 몰입이 높아졌다'), ev('w3', 'unchecked')] },
+        { id: 'a2', text: '숨길 주장', kind: 'inference' as const, evidence: [] },
+      ],
+      trends: [{ id: 'a3', text: '영상 활용이 늘었다', kind: 'supported' as const, basis: 'papers' as const, evidence: [ev('w2', 'unchecked', '지어낸 문장')] }],
+      gaps: [{ id: 'a4', text: '장기 효과 연구가 없다', kind: 'insufficient' as const, evidence: [] }],
+      differentiation: [{ id: 'a5', text: '본 연구는 대학원 수업을 본다', kind: 'inference' as const, basis: 'researcher' as const, evidence: [] }],
+    },
+  }, 'a2', { hidden: true }), 'a3', { text: '영상 활용 연구가 늘어난 것으로 보인다' });
+  const cur = linkInfo(doc, '종합 (3편)', PW, M, undefined);
+  ok(cur.usable && cur.state === 'current', '현재 기준 완료 결과: 사용');
+  const M2 = M.map((m) => (m.id === 'w2' ? { ...m, triage: { ...m.triage, final: { tier: '보조' as const, topics: ['이미지'], selected: true, at } } } : m));
+  const stale = linkInfo(doc, '종합', PW, M2, undefined);
+  ok(!stale.usable && stale.state === 'stale' && /자동으로 쓰지 않습니다/.test(stale.reason!) && synthesisWritingBlock(stale, chs[1], M).block === '', '이전 기준: 자동 사용 안 함 (집필 입력 없음)');
+  const acked = linkInfo(doc, '종합', PW, M2, stale.currentKey);
+  ok(acked.usable && /연구자가 확인하고 사용/.test(acked.reason!), '연구자가 그 기준으로 확인하면 사용');
+  const M3 = M2.map((m) => (m.id === 'w1' ? { ...m, triage: { ...m.triage, final: { tier: '보조' as const, topics: ['영상'], selected: true, at } } } : m));
+  ok(!linkInfo(doc, '종합', PW, M3, stale.currentKey).usable, '확인한 뒤 자료가 또 바뀌면 다시 확인 필요');
+  ok(!linkInfo({ ...doc, status: 'partial' }, '종합', PW, M, undefined).usable, '미완료 결과는 사용 안 함');
+
+  // 장별 추천
+  const ch: ThesisChapter = { id: 'cx', title: 'Ⅱ. 이미지 큐레이션의 이론적 배경', sections: ['1. 큐레이션 개념', '2. 선행연구 검토'], text: '' };
+  ok(chapterRole(ch) === 'theory' && chapterTerms(ch).includes('이미지') && chapterTerms(ch).includes('큐레이션') && !chapterTerms(ch).includes('선행연구') && !chapterTerms(ch).some((w) => w.includes(' ')) && new Set(chapterTerms(ch)).size === chapterTerms(ch).length, '장 성격·검색어 (흔한 낱말 제외 · 절 제목도 낱말 단위)');
+  ok((synthesisWritingBlock(cur, ch, M.slice(0, 2)).block.match(/근거: \(홍길동 외, 2021\)/g) ?? []).length === 1, '집필 입력: 같은 자료의 인용 없는 근거는 한 번만');
+  const recs = recommendForChapter(ch, M, new Set(['w2']), cur);
+  const r1 = recs.find((r) => r.material.id === 'w1')!;
+  ok(recs[0].material.id === 'w1' && r1.reasons.some((x) => x.includes('‘이미지’') && x.startsWith('자료 제목에')) && r1.reasons.some((x) => x.includes('분류 주제: ‘이미지’')) && !r1.reasons.some((x) => /’[가이]/.test(x)) && r1.reasons.some((x) => x.includes('종합 분석 ‘공통점’') && x.includes('원문·초록 확인')), '추천 이유: 장 제목·분류 주제·종합 분석 근거(확인 여부)');
+  ok(recs.find((r) => r.material.id === 'w2')!.inBasis && !recs.some((r) => r.material.id === 'w4') && !recs.some((r) => r.material.id === 'w5') && !recs.some((r) => r.material.id === 'w3'), '이미 근거 자료 표시 · AI 생성 자료 제외 · 근거 없는 자료·관련성 낮음 제외');
+  ok(!recommendForChapter(ch, M, new Set(), stale).some((r) => r.reasons.some((x) => x.includes('종합 분석'))), '쓸 수 없는 결과(이전 기준)는 추천 근거에서 제외');
+
+  // 집필 입력 블록
+  const blk = synthesisWritingBlock(cur, ch, M.slice(0, 2));
+  ok(blk.block.includes('- [논문 근거] 큐레이션 수업은 몰입을 높였다') && blk.block.includes('(홍길동 외, 2021) 초록 확인 인용 “학습자 몰입이 높아졌다”'), '논문 근거: 확인된 인용만 (저자, 연도)와 함께');
+  ok(blk.block.includes('[추론] 영상 활용 연구가 늘어난 것으로 보인다 (연구자 수정)') && blk.block.includes('(Smith, 2020) — 인용 문구 미확인 (직접 인용하지 마라)') && !blk.block.includes('지어낸 문장'), '연구자 수정본 사용 · 확인 안 된 문구는 넘기지 않음');
+  ok(blk.block.includes('[근거 부족] 장기 효과') && blk.block.includes('[연구자 해석] 본 연구는') && !blk.block.includes('숨길 주장') && blk.block.includes('근거 자료 목록 밖, 인용 금지') && blk.outside === 1, '근거 부족·연구자 해석 구분 · 숨김 제외 · 근거 자료 밖은 인용 금지');
+  ok(blk.block.indexOf('## 공통점') < blk.block.indexOf('## 연구 공백'), '장 성격(이론)에 맞는 영역 먼저');
+  const full = synthesisWritingBlock(cur, ch, M);
+  const tiny = synthesisWritingBlock(cur, ch, M, full.block.length - 60);
+  ok(tiny.omitted > 0 && tiny.claims > 0 && tiny.claims < full.claims && tiny.block.length < full.block.length && tiny.block.includes('생략') && tiny.block.includes('## 공통점'), `입력 한도: 덜 관련된 주장부터 생략 (${full.claims}→${tiny.claims}건)`);
+  const sblk = synthesisWritingBlock(acked, ch, M);
+  ok(sblk.block.includes('※ 이전 기준 결과') && sblk.block.includes('연구자가 확인하고 사용'), '확인한 이전 기준 결과는 집필 입력에 명시');
+  ok(citeKey(M[0]) === '홍길동 외, 2021' && citeKey(M[1]) === 'Smith, 2020' && citeKey(M[4]) === null, '인용 키: 서지 없으면 만들지 않음');
+  const frb = figureRefsBlock(chs[1], figs);
+  ok(frb.includes('[[표:t1]] t1 캡션') && frb.includes('[[그림:g1]]') && !frb.includes('[[표:t3]]') && frb.includes('새 표·그림 번호나 표 내용·수치를 만들지 마라'), '이 장의 표·그림 참조만 넘기고 새 번호·수치 생성 금지');
+
+  // 인용 점검 확장: 캡션 속 인용
+  const capCh = captionChapters([{ ...fig('cap', '표', 'c1'), caption: '비교 (홍길동, 2021)' }]);
+  const rep = checkCitations([...chs, ...capCh], M, new Set(['w1']), new Set(['w1']));
+  ok(rep.citations.some((c) => c.chapterId === 'figure:cap' && c.status === 'matched') && rep.refsNotCited.length === 0, '인용 점검: 표·그림 캡션 속 인용도 포함');
+}
+
 (async () => {
   await storageTests();
   await backupTests();
@@ -2415,6 +2525,7 @@ function synthVizTests() {
   await youtubeTests();
   await fulltextTests();
   synthVizTests();
+  writingLinkTests();
   console.log(`\n${failed ? '실패' : '모두 통과'}: ${passed}건 통과, ${failed}건 실패`);
   process.exit(failed ? 1 : 0);
 })().catch((e) => {

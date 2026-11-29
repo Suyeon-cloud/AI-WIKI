@@ -349,6 +349,25 @@ export interface ThesisDraft {
   affiliation?: string; // 저자 소속
   /** 다른 유형으로 전환할 때 보관해 두는 원고 — 유형을 바꿔도 원고가 섞이거나 사라지지 않게 한다 */
   stash?: Pick<ThesisDraft, 'chapters' | 'abstractKo' | 'abstractEn' | 'keywordsEn'>;
+  /** 논문 그림·표 (종합 분석 당시 비교표·그림에서 등록). 본문은 [[표:id]]로 참조, 번호는 자동 */
+  figures?: ThesisFigure[];
+  /** 집필에 연계할 종합 분석 결과. 이전 기준 결과는 연구자가 확인(ackKey)했을 때만 사용 */
+  synthesisLink?: { id: string; ackKey?: string };
+}
+export interface ThesisFigure {
+  id: string;
+  kind: '표' | '그림';
+  caption: string;
+  /** 배치한 장 (없으면 배치 전 — 번호·목차에서 빠짐) */
+  chapterId?: string;
+  format: 'markdown' | 'svg';
+  /** 등록 당시 내용 (종합 분석 당시 기준으로 고정) */
+  content: string;
+  /** 출처·주석 (캡션 아래 등에 쓸 문구) */
+  note?: string;
+  source: { synthesisId: string; synthesisTitle: string; view: string; snapshotAt: string; stale?: string[]; filterNote?: string };
+  createdAt: string;
+  updatedAt: string;
 }
 export type PaperType = '학위논문' | '학술지논문';
 

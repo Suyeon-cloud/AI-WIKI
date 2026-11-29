@@ -941,3 +941,13 @@ input[type='radio'], input[type='checkbox'], input[type='range'] { width: auto; 
 .viz-papers ul { margin: 4px 0 0 16px; padding: 0; }
 .compare-table td { vertical-align: top; min-width: 120px; }
 .compare-table .evidence-row td { background: #fafafa; }
+
+/* 집필 연계 · 표·그림 관리 */
+.link-preview { white-space: pre-wrap; max-height: 280px; overflow: auto; font-size: 12px; background: #f8f9fb; border: 1px solid #e5e8ef; padding: 8px; }
+.rec-list, .figure-list { list-style: none; padding: 0; margin: 0; }
+.rec-list > li, .figure-list > li { padding: 8px 0; border-bottom: 1px solid #eee; }
+.rec-list ul { margin: 2px 0 0 18px; padding: 0; }
+.figure-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.figure-row input { flex: 1 1 200px; min-width: 0; }
+.figure-row select { max-width: 220px; }
+.figure-list input.small { width: 100%; margin-top: 4px; }

@@ -31,6 +31,16 @@ import { downloadFile } from '../lib/utils';
 const MATCH = { exact: '문구 일치', similar: '문구 유사', none: '문구 불일치', unchecked: '문구 확인 전' } as const;
 const SUPPORT = { supports: '주장 뒷받침', partial: '일부 뒷받침', contradicts: '주장과 반대', unrelated: '주장과 무관', unchecked: '뒷받침 확인 전' } as const;
 
+/** 논문 표·그림으로 등록할 내용 (AI 집필 › 표·그림 관리) */
+export interface FigureDraft {
+  kind: '표' | '그림';
+  format: 'markdown' | 'svg';
+  content: string;
+  caption: string;
+  view: string;
+  filterNote?: string;
+}
+
 const fileBase = (info: ExportInfo) => `종합분석-${info.doc.createdAt.slice(0, 10)}-${info.doc.id}`;
 
 /** SVG → PNG (기본 3배 해상도, 흰 바탕) */
@@ -67,13 +77,14 @@ function downloadBlob(name: string, blob: Blob) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function Figure({ svg, name, onError }: { svg: string; name: string; onError: (m: string) => void }) {
+function Figure({ svg, name, onError, onRegister }: { svg: string; name: string; onError: (m: string) => void; onRegister?: () => void }) {
   return (
     <div className="viz-figure">
       <div className="viz-svg" dangerouslySetInnerHTML={{ __html: svg }} />
       <div className="actions">
         <button className="btn btn-sm" onClick={() => downloadFile(`${name}.svg`, svg, 'image/svg+xml')}>SVG 내려받기</button>
         <button className="btn btn-sm" onClick={() => void svgToPng(svg).then((b) => downloadBlob(`${name}.png`, b)).catch((e: Error) => onError(e.message))}>PNG 내려받기 (3배 해상도)</button>
+        {onRegister && <button className="btn btn-sm" onClick={onRegister}>논문 그림으로 등록</button>}
       </div>
     </div>
   );
@@ -103,7 +114,7 @@ function PaperList({ label, ids, byId, exists, onOpen }: { label: string; ids: s
   );
 }
 
-export function SynthesisVisuals({ info, exists, onOpen, onSaveOutput, toast }: { info: ExportInfo; exists: (id: string) => boolean; onOpen: (id: string) => void; onSaveOutput: (markdown: string) => void; toast: (m: string, tone?: 'error' | 'success') => void }) {
+export function SynthesisVisuals({ info, exists, onOpen, onSaveOutput, onRegister, toast }: { info: ExportInfo; exists: (id: string) => boolean; onOpen: (id: string) => void; onSaveOutput: (markdown: string) => void; onRegister?: (f: FigureDraft) => void; toast: (m: string, tone?: 'error' | 'success') => void }) {
   const snap = info.doc.snapshot;
   const [filter, setFilter] = useState<TableFilter>({ q: '', topic: '', tier: '', only: '' });
   const [openRow, setOpenRow] = useState<string | null>(null);
@@ -156,6 +167,7 @@ export function SynthesisVisuals({ info, exists, onOpen, onSaveOutput, toast }: 
           </select>
           <button className="btn btn-sm" onClick={() => downloadFile(`${base}-비교표.csv`, tableCsv(info, rows, filterNote), 'text/csv')}>CSV</button>
           <button className="btn btn-sm" onClick={() => downloadFile(`${base}-비교표.md`, tableMarkdown(info, rows, filterNote), 'text/markdown')}>Markdown</button>
+          {onRegister && <button className="btn btn-sm" disabled={!rows.length} onClick={() => onRegister({ kind: '표', format: 'markdown', content: tableMarkdown(info, rows, filterNote), caption: `선행연구 비교표${filterNote ? ` (${filterNote})` : ''}`, view: 'table', ...(filterNote ? { filterNote } : {}) })}>논문 표로 등록 ({rows.length}편)</button>}
         </div>
         <div className="table-scroll">
           <table className="table compact compare-table">
@@ -204,7 +216,7 @@ export function SynthesisVisuals({ info, exists, onOpen, onSaveOutput, toast }: 
             )}
             {mode === 'venn' && vd.topics.length >= 2 && (
               <>
-                <Figure svg={vennSvg(vd, info)} name={`${base}-벤다이어그램`} onError={err} />
+                <Figure svg={vennSvg(vd, info)} name={`${base}-벤다이어그램`} onError={err} onRegister={onRegister && (() => onRegister({ kind: '그림', format: 'svg', content: vennSvg(vd, info), caption: `주제별 선행연구 교집합 (${vd.topics.join(' · ')})`, view: 'venn' }))} />
                 <div className="viz-regions">
                   {vd.regions.map((r) => {
                     const label = r.topics.length === 1 ? `${r.topics[0]}만` : r.topics.join(' ∩ ');
@@ -219,7 +231,7 @@ export function SynthesisVisuals({ info, exists, onOpen, onSaveOutput, toast }: 
             {mode === 'venn' && vd.topics.length < 2 && <p className="muted small">주제를 2개 이상 고르세요.</p>}
             {mode === 'upset' && (
               <>
-                <Figure svg={upsetSvg(ud, info)} name={`${base}-UpSet`} onError={err} />
+                <Figure svg={upsetSvg(ud, info)} name={`${base}-UpSet`} onError={err} onRegister={onRegister && (() => onRegister({ kind: '그림', format: 'svg', content: upsetSvg(ud, info), caption: '선행연구 주제 조합 분포', view: 'upset' }))} />
                 <div className="viz-regions">
                   {ud.combos.map((c) => {
                     const label = c.topics.join(' ∩ ') + (c.topics.length === 1 ? '만' : '');
@@ -242,7 +254,7 @@ export function SynthesisVisuals({ info, exists, onOpen, onSaveOutput, toast }: 
             <label key={k} className="radio"><input type="radio" checked={dist === k} onChange={() => { setDist(k); setBucket(null); }} /> {l}</label>
           ))}
         </div>
-        <Figure svg={barSvg(distData, info)} name={`${base}-${distData.title}`} onError={err} />
+        <Figure svg={barSvg(distData, info)} name={`${base}-${distData.title}`} onError={err} onRegister={onRegister && (() => onRegister({ kind: '그림', format: 'svg', content: barSvg(distData, info), caption: `선행연구 ${distData.title}`, view: dist }))} />
         <div className="viz-regions">
           {distData.buckets.map((b) => (
             <button key={b.label} className={`btn btn-sm${b.special ? ' muted' : ''}`} onClick={() => setBucket({ label: b.label, ids: b.ids })}>{b.label} ({b.ids.length})</button>

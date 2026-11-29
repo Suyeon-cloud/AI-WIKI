@@ -130,7 +130,7 @@ createServer(async (req, res) => {
   if (p === '/api/claude' && req.method === 'POST') {
     const b = await readBody(req);
     const c = String(b.content);
-    db.aiCalls = [...(db.aiCalls ?? []), { model: b.model, maxTokens: b.maxTokens, chars: c.length, hasFulltext: c.includes('<원문 절='), hasWritingEvidence: c.includes('[관련 원문 근거'), hasAiAnalysisBlock: c.includes('[AI 분석 ·'), hasResearcherBlock: c.includes('[연구자 기록'), hasReferences: c.includes('References'), hasClipNoise: c.includes('인기 검색어') }];
+    db.aiCalls = [...(db.aiCalls ?? []), { model: b.model, maxTokens: b.maxTokens, chars: c.length, hasFulltext: c.includes('<원문 절='), hasWritingEvidence: c.includes('[관련 원문 근거'), hasAiAnalysisBlock: c.includes('[AI 분석 ·'), hasResearcherBlock: c.includes('[연구자 기록'), hasReferences: c.includes('References'), hasClipNoise: c.includes('인기 검색어'), hasSynthesisLink: c.includes('[종합 분석 결과 연계'), hasFigureRefs: c.includes('[이 장에 배치된 표·그림'), content: c.includes('[종합 분석 결과 연계') ? c.slice(c.indexOf('[종합 분석 결과 연계'), c.indexOf('[종합 분석 결과 연계') + 1500) : undefined }];
     const props = Object.keys(b.schema?.properties ?? {});
     const firstChunk = c.match(/<원문 절="([^"]+)"[^>]*>\n([^\n]{30,})/);
     // 스키마 모양대로 가상 값 (배열은 1개 항목: 목차 등 화면 흐름 확인용)
