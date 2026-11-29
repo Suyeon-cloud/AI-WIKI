@@ -181,6 +181,7 @@ interface Para {
   gap?: boolean; // 겉표지·속표지의 빈 줄 — 양식 적용 시 글꼴이 달라 쪽이 넘치지 않도록 줄 높이를 줄인다
   obj?: { kind: 'table'; rows: string[][] } | { kind: 'pic'; bin: string; width: number; height: number }; // 표·그림 개체 문단
   flex?: boolean; // 표지·심사청구서·인정서의 빈 줄 중 쪽이 넘칠 때 줄일 수 있는 줄 (출력에는 영향 없음)
+  keep?: boolean; // 다음 문단과 함께 (표·그림 캡션·그림 — 캡션·그림·출처가 한 쪽에 놓이게)
 }
 
 /** 표지 쪽 맞춤에 쓰는 지면 정보 (mm). 양식이 있으면 양식 쪽 설정에서 계산 */
@@ -344,11 +345,11 @@ function withFigures(ps: Para[], figs: HwpxFigure[], bins: Map<HwpxFigure, strin
   const placed = new Map<number, number>(); // 참조 문단 위치 → 이미 끼운 문단 수
   const tail: Para[] = [];
   const blockOf = (f: HwpxFigure): Para[] => {
-    const cap: Para = { text: `[${f.label}] ${f.caption}`.trim(), char: 'bold', para: 'center' };
+    const cap: Para = { text: `[${f.label}] ${f.caption}`.trim(), char: 'bold', para: 'center', keep: true };
     const src: Para[] = f.source ? [{ text: f.source, char: 'small', para: 'left' }] : [];
     if (f.kind === '표' && f.rows?.length) return [cap, { text: '', char: 'small', para: 'center', obj: { kind: 'table', rows: f.rows } }, ...src];
     const bin = bins.get(f);
-    if (f.kind === '그림' && bin && f.png) return [cap, { text: '', char: 'body', para: 'center', obj: { kind: 'pic', bin, width: f.png.width, height: f.png.height } }, ...src];
+    if (f.kind === '그림' && bin && f.png) return [cap, { text: '', char: 'body', para: 'center', obj: { kind: 'pic', bin, width: f.png.width, height: f.png.height }, keep: true }, ...src];
     return [cap, { text: `(${f.kind} 내용을 넣지 못함 — ${f.kind === '그림' ? '그림 PNG를 따로 내려받아 넣으세요' : '표 내용이 없음'})`, char: 'small', para: 'center' }, ...src];
   };
   for (const f of ordered) {
@@ -457,7 +458,7 @@ export function journalParagraphs(d: ThesisDoc, bins: Map<HwpxFigure, string> = 
   return ps;
 }
 
-function buildSection(ps: Para[], char: Record<CharKey, number>, para: Record<ParaKey, number>, journal = false, tpl?: HwpxTemplate, note: NoteRef = NOTE_STYLE, gap?: number, border?: number): string {
+function buildSection(ps: Para[], char: Record<CharKey, number>, para: Record<ParaKey, number>, journal = false, tpl?: HwpxTemplate, note: NoteRef = NOTE_STYLE, gap?: number, border?: number, keepPara?: number): string {
   // 학위논문 지면: 19 × 26 cm, 좌 30 · 우 20 mm, 위 30 + 머리말 5 mm, 아래 15 + 꼬리말 15 mm / 학술지 원고: A4, 좌우 30 mm
   const page = journal ? { w: 210, h: 297, left: 30, right: 30 } : { w: 190, h: 260, left: 30, right: 20 };
   const tp = tpl?.page;
@@ -481,13 +482,16 @@ function buildSection(ps: Para[], char: Record<CharKey, number>, para: Record<Pa
   // 양식 스타일: 역할이 있는 본문 문단만, 양식 header를 쓸 때만 적용 (표지·목차 등은 내장 모양 유지)
   const styleOf = (p: Para) => (tpl?.header && p.role ? tpl.roles?.[p.role] : undefined);
   const textWidth = tp ? tp.width - tp.margin.left - tp.margin.right - tp.margin.gutter : mm(page.w - page.left - page.right);
+  // 본문 높이 (위·아래 여백 + 머리말·꼬리말 제외)
+  const bodyHeight = tp ? tp.height - tp.margin.top - tp.margin.bottom - tp.margin.header - tp.margin.footer : mm(page.h - 30 - 5 - 15 - 15);
   let objNo = 0;
   const body = ps
     .map((p, i) => {
-      if (p.obj) return `<hp:p id="${i + 1}" paraPrIDRef="${para.center}" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0"><hp:run charPrIDRef="${char[p.char]}">${p.obj.kind === 'table' ? tableXml(p.obj.rows, ++objNo, textWidth, border ?? 1, char.small, para.left) : picXml(p.obj, ++objNo, textWidth)}<hp:t/></hp:run></hp:p>`;
+      const paraId = p.keep && keepPara !== undefined ? keepPara : para[p.para];
+      if (p.obj) return `<hp:p id="${i + 1}" paraPrIDRef="${p.keep && keepPara !== undefined ? keepPara : para.center}" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0"><hp:run charPrIDRef="${char[p.char]}">${p.obj.kind === 'table' ? tableXml(p.obj.rows, ++objNo, textWidth, border ?? 1, char.small, para.left, bodyHeight) : picXml(p.obj, ++objNo, textWidth, bodyHeight)}<hp:t/></hp:run></hp:p>`;
       const s = styleOf(p);
       const c = s ? s.char : p.gap && gap !== undefined ? gap : char[p.char];
-      return `<hp:p id="${i + 1}" paraPrIDRef="${s ? s.para : para[p.para]}" styleIDRef="${s ? s.style : 0}" pageBreak="${p.pageBreak ? 1 : 0}" columnBreak="0" merged="0"><hp:run charPrIDRef="${c}">${runXml(p)}</hp:run></hp:p>`;
+      return `<hp:p id="${i + 1}" paraPrIDRef="${s ? s.para : paraId}" styleIDRef="${s ? s.style : 0}" pageBreak="${p.pageBreak ? 1 : 0}" columnBreak="0" merged="0"><hp:run charPrIDRef="${c}">${runXml(p)}</hp:run></hp:p>`;
     })
     .join('');
   return `${SECTION_OPEN}${first}${body}</hs:sec>`;
@@ -532,10 +536,72 @@ export function colWidths(rows: string[][], total: number): number[] {
   ws[longCols[longCols.length - 1]] += total - ws.reduce((x, y) => x + y, 0); // 합계를 본문 폭에 정확히 맞춤
   return ws;
 }
-function tableXml(rows0: string[][], no: number, width: number, border: number, charId: number, paraId: number): string {
+/** 칸 글자의 줄 수 어림 (10pt, 칸 안 여백 제외) */
+function cellLines(text: string, colWidth: number): number {
+  const perLine = Math.max(1, Math.floor((colWidth - CELL_MARGIN.l - CELL_MARGIN.r) / 1000));
+  return text.split('\n').reduce((a, t) => a + Math.max(1, Math.ceil(textUnits(t) / perLine)), 0);
+}
+/** 칸 글자를 대략 maxLines 줄 분량씩 나눈다 (낱말 경계, 줄바꿈 유지, 글자 누락 없음) */
+function chunkCell(text: string, colWidth: number, maxLines: number): string[] {
+  if (cellLines(text, colWidth) <= maxLines) return [text];
+  const perLine = Math.max(1, Math.floor((colWidth - CELL_MARGIN.l - CELL_MARGIN.r) / 1000));
+  const budget = perLine * maxLines * 0.9; // 줄 끝 남는 칸을 감안
+  const chunks: string[] = [];
+  let cur = '';
+  let used = 0;
+  for (const para of text.split('\n')) {
+    const words = para.split(/(?<=\s)/); // 공백 뒤에서 나눔 (공백은 앞 낱말에 붙여 그대로 보존)
+    for (const w0 of words) {
+      let w = w0;
+      // 한 낱말이 예산보다 길면 글자 단위로 자른다
+      while (textUnits(w) > budget) {
+        let k = 0;
+        let u = 0;
+        while (k < w.length && u + textUnits(w[k]) <= budget - used) u += textUnits(w[k++]);
+        if (k === 0) { chunks.push(cur); cur = ''; used = 0; continue; }
+        cur += w.slice(0, k);
+        chunks.push(cur);
+        cur = '';
+        used = 0;
+        w = w.slice(k);
+      }
+      const u = textUnits(w);
+      if (used + u > budget && cur) { chunks.push(cur); cur = ''; used = 0; }
+      cur += w;
+      used += u;
+    }
+    // 문단 끝: 줄바꿈 보존 (줄 하나 분량으로 계산)
+    cur += '\n';
+    used += perLine - (used % perLine || perLine);
+  }
+  chunks.push(cur.replace(/\n$/, ''));
+  return chunks.filter((c, i) => c !== '' || i === 0);
+}
+/**
+ * 한 쪽보다 길어질 행을 미리 여러 행으로 나눈다 (한글의 셀 안 쪽 나눔이 동작하지 않는 경우에도 잘리지 않게).
+ * 첫 열에는 '(계속)'을 붙이고, 짧은 열(번호·연도 등)은 첫 행에만 둔다. 머리 행은 나누지 않는다.
+ */
+export function splitTallRows(rows: string[][], widths: number[], maxRowHeight: number): string[][] {
+  const lineH = Math.round(pt(10) * 1.8); // 칸 문단: 10pt, 줄 간격 180%
+  const maxLines = Math.max(3, Math.floor((maxRowHeight - CELL_MARGIN.t - CELL_MARGIN.b) / lineH));
+  const out: string[][] = rows.length ? [rows[0]] : [];
+  for (const r of rows.slice(1)) {
+    if (!r.some((t, c) => cellLines(t, widths[c]) > maxLines)) {
+      out.push(r);
+      continue;
+    }
+    const parts = r.map((t, c) => chunkCell(t, widths[c], maxLines));
+    const k = Math.max(...parts.map((p) => p.length));
+    for (let i = 0; i < k; i++) out.push(r.map((_, c) => (c === 0 && i > 0 ? `${parts[0][0]} (계속)` : parts[c][i] ?? '')));
+  }
+  return out;
+}
+function tableXml(rows0: string[][], no: number, width: number, border: number, charId: number, paraId: number, bodyHeight = mm(195)): string {
   const n = Math.max(...rows0.map((r) => r.length));
-  const rows = rows0.map((r) => Array.from({ length: n }, (_, c) => r[c] ?? ''));
-  const ws = colWidths(rows, width);
+  const full = rows0.map((r) => Array.from({ length: n }, (_, c) => r[c] ?? ''));
+  const ws = colWidths(full, width);
+  // 행 하나가 본문 높이의 60%를 넘지 않게 (머리 행 반복·캡션과 함께 한 쪽에 들어가도록)
+  const rows = splitTallRows(full, ws, Math.round(bodyHeight * 0.6));
   const rowH = 1800; // 최소 높이 — 한글이 열 때 글자에 맞춰 다시 늘린다
   const cell = (text: string, r: number, c: number) => {
     const paras = text.split(/\n/).map((t, k) => `<hp:p id="${k}" paraPrIDRef="${paraId}" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0"><hp:run charPrIDRef="${charId}">${t ? `<hp:t>${esc(t)}</hp:t>` : '<hp:t/>'}</hp:run></hp:p>`).join('');
@@ -547,9 +613,10 @@ function tableXml(rows0: string[][], no: number, width: number, border: number, 
     );
   };
   return (
-    `<hp:tbl id="${1900000000 + no}" zOrder="${no}" numberingType="TABLE" textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" pageBreak="TABLE" repeatHeader="1" rowCnt="${rows.length}" colCnt="${n}" cellSpacing="0" borderFillIDRef="${border}" noAdjust="0">` +
+    `<hp:tbl id="${1900000000 + no}" zOrder="${no}" numberingType="TABLE" textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" pageBreak="CELL" repeatHeader="1" rowCnt="${rows.length}" colCnt="${n}" cellSpacing="0" borderFillIDRef="${border}" noAdjust="0">` +
     `<hp:sz width="${width}" widthRelTo="ABSOLUTE" height="${rowH * rows.length}" heightRelTo="ABSOLUTE" protect="0"/>` +
-    // 글자처럼 취급하지 않고 문단에 붙여(본문과 함께 흐름) 쪽 경계에서 셀 안까지 나눌 수 있게 한다
+    // pageBreak: CELL = 한글 '나눔'(셀 안 글자도 쪽 경계에서 나눔), TABLE = '셀 단위로 나눔'(행을 통째로 넘김 — 쪽보다 긴 행은 잘림)
+    // 글자처럼 취급한 표는 쪽 경계에서 나뉘지 않으므로 문단에 붙여(본문과 함께 흐름) 둔다
     '<hp:pos treatAsChar="0" affectLSpacing="0" flowWithText="1" allowOverlap="0" holdAnchorAndSO="0" vertRelTo="PARA" horzRelTo="COLUMN" vertAlign="TOP" horzAlign="LEFT" vertOffset="0" horzOffset="0"/>' +
     '<hp:outMargin left="0" right="0" top="0" bottom="0"/>' +
     `<hp:inMargin left="${CELL_MARGIN.l}" right="${CELL_MARGIN.r}" top="${CELL_MARGIN.t}" bottom="${CELL_MARGIN.b}"/>` +
@@ -558,10 +625,12 @@ function tableXml(rows0: string[][], no: number, width: number, border: number, 
   );
 }
 /** 그림: 본문 폭을 넘지 않게 비율 유지 (원본 크기는 96dpi 기준 HWPUNIT) */
-function picXml(o: { bin: string; width: number; height: number }, no: number, textWidth: number): string {
+function picXml(o: { bin: string; width: number; height: number }, no: number, textWidth: number, bodyHeight = mm(195)): string {
   const ow = Math.max(1, Math.round(o.width * 75));
   const oh = Math.max(1, Math.round(o.height * 75));
-  const w = Math.min(textWidth, ow);
+  // 본문 폭 안, 그리고 캡션·출처(약 3줄)와 함께 한 쪽에 들어가는 높이 안으로 비율 유지
+  const maxH = Math.max(mm(40), bodyHeight - mm(30));
+  const w = Math.min(textWidth, ow, Math.floor((ow * maxH) / oh));
   const h = Math.round((oh * w) / ow);
   const sx = (w / ow).toFixed(6);
   const sy = (h / oh).toFixed(6);
@@ -578,6 +647,16 @@ function picXml(o: { bin: string; width: number; height: number }, no: number, t
     '<hp:outMargin left="0" right="0" top="0" bottom="0"/></hp:pic>'
   );
 }
+/** '다음 문단과 함께' 가운데 정렬 문단 모양을 덧붙인다 — 표·그림이 있을 때만 (없으면 header는 이전과 같음) */
+function addKeepPara(xml: string, centerId: number): { xml: string; id: number } {
+  const ids = [...xml.matchAll(/<hh:paraPr id="(\d+)"/g)].map((m) => Number(m[1]));
+  const id = Math.max(0, ...ids) + 1;
+  const center = xml.match(new RegExp(`<hh:paraPr id="${centerId}"[\\s\\S]*?</hh:paraPr>`))![0];
+  const keep = center.replace(`id="${centerId}"`, `id="${id}"`).replace(/keepWithNext="\d"/, 'keepWithNext="1"');
+  const out = xml.replace(/<hh:paraProperties itemCnt="(\d+)">/, (_, n) => `<hh:paraProperties itemCnt="${Number(n) + 1}">`).replace('</hh:paraProperties>', `${keep}</hh:paraProperties>`);
+  return { xml: out, id };
+}
+
 /** 표 테두리(실선) 모양을 header.xml에 덧붙인다 — 표가 있을 때만 (없으면 header는 이전과 같음) */
 function addTableBorder(xml: string): { xml: string; id: number } {
   const ids = [...xml.matchAll(/<hh:borderFill id="(\d+)"/g)].map((m) => Number(m[1]));
@@ -683,7 +762,9 @@ export function thesisXml(d: ThesisDoc, tpl?: HwpxTemplate) {
   const ps = journal ? journalParagraphs(d, bins) : thesisParagraphs(d, bins, layout);
   let border: number | undefined;
   if (ps.some((p) => p.obj?.kind === 'table')) ({ xml: header, id: border } = addTableBorder(header));
-  return { header, section: buildSection(ps, char, para, journal, tpl, noteRef, gap, border), ps, images };
+  let keepPara: number | undefined;
+  if (ps.some((p) => p.keep)) ({ xml: header, id: keepPara } = addKeepPara(header, para.center));
+  return { header, section: buildSection(ps, char, para, journal, tpl, noteRef, gap, border, keepPara), ps, images };
 }
 
 /** 학위논문 HWPX 파일 바이트. tpl: 업로드 양식 (선택) */

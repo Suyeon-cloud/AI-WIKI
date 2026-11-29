@@ -40,7 +40,7 @@ import { DEFAULT_COST, costUsd, estimate, normCost, usageCost } from '../src/lib
 import { thesisContext } from '../src/lib/prompts';
 import { PAPER_MAX_TOKENS, autoSectionIds, cacheHit, collectionRequest, compactBlock, finishPaper, paperCacheKey, paperRequest, writingEvidence } from '../src/lib/paper-analysis';
 import { planTranscriptEnrich, summarizeTranscript, transcriptPatch, type YtField } from '../src/lib/yt-enrich';
-import { buildThesisHwpx, colWidths, thesisXml, zipStore, type HwpxFigure, type ThesisDoc } from '../src/lib/hwpx';
+import { buildThesisHwpx, colWidths, splitTallRows, thesisXml, zipStore, type HwpxFigure, type ThesisDoc } from '../src/lib/hwpx';
 import sampleThesis from '../.claude/skills/hufs-thesis-writing/examples/sample-thesis.json';
 import type { Analysis, AppState, Bib, CompareCard, Material, Project, SynthesisDoc, ThesisChapter, ThesisFigure } from '../src/types';
 import { claimSupport, effectiveResult, emptyResult, newSynthesisDoc, normClaim, normCompare, normSynthesisDoc, orphanPaths, rehomeSyntheses, revertClaimEdit, setClaimEdit, synthesisCriteria, synthesisPath, synthesisState, trashProjectSyntheses } from '../src/lib/synthesis';
@@ -2638,7 +2638,24 @@ async function hwpxFigureTests() {
   const tblW = Number(/<hp:sz width="(\d+)"/.exec(tbl)?.[1]);
   ok(!!tbl && (tbl.match(/<hp:tc /g) ?? []).length === 6 && (tbl.match(/<hp:cellAddr /g) ?? []).length === 6 && cellW.slice(0, 3).reduce((a, b) => a + b, 0) === tblW && tblW === Math.round((140 * 7200) / 25.4), '표: 행·열 수 · 칸 주소 · 칸 너비 합 = 본문 폭(140mm)');
   ok(/header="1"[^>]*borderFillIDRef="3"/.test(tbl) && tbl.includes('repeatHeader="1"') && tbl.includes('<hp:t>a|b &lt;&amp;&gt;</hp:t>') && tbl.includes('<hp:t>이미지</hp:t>') && tbl.includes('<hp:t>영상 (명시)</hp:t>'), '표: 머리 행 반복 · 특수문자 이스케이프 · 칸 안 줄바꿈은 문단');
-  ok(tbl.includes('pageBreak="TABLE"') && /<hp:tbl [\s\S]*?<hp:pos treatAsChar="0"[^>]*flowWithText="1"/.test(tbl), '표: 쪽 경계에서 셀 안까지 나눔(TABLE) · 글자처럼 취급 안 함 → 쪽보다 긴 행도 다음 쪽으로 이어짐');
+  ok(tbl.includes('pageBreak="CELL"') && !tbl.includes('pageBreak="TABLE"') && /<hp:tbl [\s\S]*?<hp:pos treatAsChar="0"[^>]*flowWithText="1"/.test(tbl), '표: 한글 \'나눔\'(CELL = 셀 안 글자도 쪽 경계에서 나눔) · 글자처럼 취급 안 함 (TABLE은 행을 통째로 넘겨 긴 행이 잘림)');
+  {
+    // 쪽보다 긴 행은 미리 여러 행으로 (한글의 셀 안 나눔이 동작하지 않아도 잘리지 않게)
+    const W = Math.round((140 * 7200) / 25.4);
+    const longText = Array.from({ length: 120 }, (_, i) => `문장${i}은 선행연구의 결과를 설명한다.`).join(' ');
+    const rows = [['#', '연구 (제목 · 연도 · 주제)', '연구 목적', '주요 결과'], ['1', '긴 논문 제목\n2021 · 이미지', '목적 '.repeat(5).trim(), longText], ['2', '짧은 자료', '목적', '결과']];
+    const ws = colWidths(rows, W);
+    const maxH = Math.round(Math.round((195 * 7200) / 25.4) * 0.6);
+    const split = splitTallRows(rows, ws, maxH);
+    const parts = split.filter((r) => r[0].startsWith('1'));
+    const joined = parts.map((r) => r[3]).join('');
+    ok(parts.length > 1 && parts.slice(1).every((r) => r[0] === '1 (계속)') && split[0] === rows[0] && split[split.length - 1] === rows[2], `긴 행을 ${parts.length}행으로 나눔 · 이어지는 행은 '(계속)' · 머리 행·짧은 행은 그대로`);
+    ok(joined.replace(/\s+/g, '') === longText.replace(/\s+/g, '') && parts[0][1] === rows[1][1] && parts.slice(1).every((r) => r[1] === '' && r[2] === ''), '나눈 칸을 이으면 원래 글과 같음 (누락 없음) · 다른 칸은 첫 행에만');
+    const lineH = Math.round(1000 * 1.8);
+    const perLine = Math.floor((ws[3] - 1020) / 1000);
+    ok(parts.every((r) => Math.ceil([...r[3]].reduce((a, ch) => a + (/[가-힣]/.test(ch) ? 1 : 0.55), 0) / perLine) * lineH <= maxH), '나눈 행마다 본문 높이의 60% 안 (어림)');
+    eq(splitTallRows(rows.slice(0, 1).concat([rows[2]]), ws, maxH), [rows[0], rows[2]], '짧은 표는 그대로');
+  }
   {
     const wide = [['#', '연구 (제목 · 연도 · 주제)', '연구 목적', '연구 방법', '연구 대상', '주요 결과', '한계'], ['1', '아주 긴 논문 제목이 들어가는 칸입니다 두 줄 세 줄로 이어질 수 있습니다\n2021 · 이미지', '가'.repeat(200), '설문', '중학생 120명', '나'.repeat(300), '표본이 작다']];
     const W = Math.round((140 * 7200) / 25.4);
@@ -2655,6 +2672,24 @@ async function hwpxFigureTests() {
   const ph = Number(/<hp:sz width="\d+" widthRelTo="ABSOLUTE" height="(\d+)"/.exec(pic)?.[1]);
   ok(pic.includes('binaryItemIDRef="image1"') && pw <= Math.round((140 * 7200) / 25.4) && Math.abs(pw / ph - 1600 / 1200) < 0.01 && pic.includes('treatAsChar="1"'), '그림: BinData 참조 · 본문 폭 안 · 가로세로 비율 유지 · 글자처럼 취급');
   ok((sec.match(/<hp:pic /g) ?? []).length === 1, 'PNG가 있는 그림만 그림 개체로');
+  {
+    // 그림 캡션·그림·출처를 한 쪽에: 캡션·그림 문단은 '다음 문단과 함께' (표·그림이 있을 때만 문단 모양 추가)
+    const paraIds = [...header.matchAll(/<hh:paraPr id="(\d+)"[\s\S]*?<\/hh:paraPr>/g)];
+    const last = paraIds[paraIds.length - 1];
+    const keepId = last && /keepWithNext="1"/.test(last[0]) ? last[1] : undefined; // 맨 끝에 덧붙인 '다음 문단과 함께' 모양
+    // 같은 글이 표·그림 목차에도 있으므로 마지막(본문 캡션)을 본다
+    const pIdOf = (needle: string) => [...sec.matchAll(new RegExp(`<hp:p id="\\d+" paraPrIDRef="(\\d+)"[^>]*><hp:run[^>]*>${needle}`, 'g'))].pop()?.[1];
+    ok(!!keepId && pIdOf('<hp:t>\\[그림 Ⅱ-1\\] 주제 교집합</hp:t>') === keepId && pIdOf('<hp:pic ') === keepId && pIdOf('<hp:t>\\[표 Ⅱ-1\\]') === keepId, '캡션·그림 문단은 다음 문단과 함께 → 캡션·그림·출처가 함께 다음 쪽으로');
+    ok(pIdOf('<hp:t>출처: 연구자 정리</hp:t>') !== keepId && pIdOf('<hp:tbl ') !== keepId, '출처 문단·표 문단에는 적용하지 않음 (긴 표가 통째로 밀리지 않게)');
+    const plainHeader = thesisXml({ ...base, docType: '학위논문' }).header;
+    ok(!/keepWithNext="1"/.test(plainHeader.split('<hh:paraProperties')[1].split('</hh:paraProperties>')[0].replace(/<hh:paraPr id="(\d+)"[\s\S]*?<\/hh:paraPr>/g, (m, id) => (Number(id) > 20 ? m : ''))) || plainHeader === thesisXml({ ...base, docType: '학위논문', figures: [] }).header, '표·그림이 없으면 header 그대로');
+    // 세로로 긴 그림은 캡션·출처와 함께 한 쪽에 들어가게 줄임
+    const tall = thesisXml({ ...d, figures: [{ ...figs[1], png: { data: png, width: 400, height: 2400 } }] });
+    const tpic = tall.section.match(/<hp:pic [\s\S]*?<\/hp:pic>/)![0];
+    const th = Number(/<hp:sz width="\d+" widthRelTo="ABSOLUTE" height="(\d+)"/.exec(tpic)![1]);
+    const tw = Number(/<hp:sz width="(\d+)"/.exec(tpic)![1]);
+    ok(th <= Math.round((195 * 7200) / 25.4) - Math.round((30 * 7200) / 25.4) && Math.abs(tw / th - 400 / 2400) < 0.01, `세로로 긴 그림: 높이 ${Math.round((th * 25.4) / 7200)}mm ≤ 본문 195mm − 캡션·출처 30mm · 비율 유지`);
+  }
   // 목차 (쪽 번호 없음)
   const iT = texts.indexOf('표 목 차');
   const iG = texts.indexOf('그 림 목 차');
@@ -2689,7 +2724,13 @@ async function hwpxFigureTests() {
   const plain = { ...base, docType: '학위논문' as const };
   const same = (x: Uint8Array, y: Uint8Array) => x.length === y.length && x.every((v, i) => v === y[i]);
   ok(same(buildThesisHwpx(plain, when), buildThesisHwpx({ ...plain, figures: [] }, when)) && thesisXml(plain).header === thesisXml({ ...plain, figures: [] }).header, '표·그림이 없으면 기존 출력과 바이트까지 같음');
-  ok(thesisXml({ ...d, figures: [figs[1]] }).header === thesisXml(plain).header, '그림만 있으면 header 그대로 (표 테두리 추가 안 함)');
+  {
+    const picOnly = thesisXml({ ...d, figures: [figs[1]] }).header;
+    const plainH = thesisXml(plain).header;
+    const bf = (h: string) => h.match(/<hh:borderFills[\s\S]*?<\/hh:borderFills>/)![0];
+    const cnt = (h: string) => Number(/<hh:paraProperties itemCnt="(\d+)"/.exec(h)![1]);
+    ok(bf(picOnly) === bf(plainH) && cnt(picOnly) === cnt(plainH) + 1, '그림만 있으면 표 테두리는 추가 안 함 (다음 문단과 함께 문단 모양 1개만 추가)');
+  }
 }
 
 (async () => {
