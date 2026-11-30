@@ -39,7 +39,8 @@ export const needsDrive = (m: Material): boolean => {
   return !!s && !s.fileId;
 };
 
-export const MANUAL_NO_LOCAL = '이 기기에 원본 PDF가 없습니다 — PDF를 등록한 기기·브라우저에서 업로드하거나, 같은 PDF를 다시 선택해 등록하세요.';
+export const MANUAL_NO_LOCAL = '이 기기에 원본 PDF가 없습니다 — PDF를 등록한 기기·브라우저에서 업로드하거나, \'원본 PDF 다시 연결\'로 같은 PDF를 골라 연결하세요 (다시 등록·추출 없음).';
+export const MANUAL_LOOKUP_ERROR = '이 기기의 원본 PDF를 읽지 못했습니다 — 다른 AI-WIKI 탭을 닫고 다시 시도하세요 (원본이 없는 것과 다름)';
 /**
  * 직접 등록한 원문 PDF를 Drive에 올린다 (원문 등록·추출은 다시 하지 않음).
  * - 이 기기에 보관한 원본 PDF만 쓴다. 없으면 안내만 남기고 건너뜀
@@ -50,7 +51,7 @@ export const MANUAL_NO_LOCAL = '이 기기에 원본 PDF가 없습니다 — PDF
 export async function manualDriveUpload(
   m: Material,
   pdf: Blob | undefined,
-  o: { sha256: (b: Blob) => Promise<string>; drive?: (m: Material, pdf: Blob, sha256: string) => Promise<string>; now?: () => Date },
+  o: { sha256: (b: Blob) => Promise<string>; drive?: (m: Material, pdf: Blob, sha256: string) => Promise<string>; now?: () => Date; confirmed?: boolean },
 ): Promise<{ fulltext: FullTextInfo; uploaded: boolean; skipped?: string }> {
   const ft = m.fulltext!;
   const now = (o.now ?? (() => new Date()))().toISOString();
@@ -59,7 +60,8 @@ export async function manualDriveUpload(
   const sha = await o.sha256(pdf);
   if (ft.pdfSha256 && ft.pdfSha256 !== sha) return keep('이 기기에 보관한 PDF가 등록된 원문과 다른 파일입니다 — 올리지 않았습니다. 원문을 다시 등록하세요.');
   const name = (pdf as Blob & { name?: string }).name;
-  if (!ft.pdfSha256 && name && ft.fileName && name !== ft.fileName) return keep('이 기기에 보관한 PDF의 파일 이름이 등록된 원문과 달라 올리지 않았습니다. 원문을 다시 등록하세요.');
+  // 연구자가 쪽수 등을 확인하고 직접 연결한 파일(confirmed)은 이름이 달라도 됨 — 해시 기록이 있으면 위에서 이미 확인
+  if (!o.confirmed && !ft.pdfSha256 && name && ft.fileName && name !== ft.fileName) return keep('이 기기에 보관한 PDF의 파일 이름이 등록된 원문과 달라 올리지 않았습니다. 원문을 다시 등록하세요.');
   const base = { ...ft, origin: 'manual' as const, pdfSha256: sha };
   if (!o.drive) return { fulltext: { ...base, drive: { ...ft.drive, message: 'Google Drive 미연결 — 연결 후 \'Drive 업로드만 다시\'로 올릴 수 있습니다.' } }, uploaded: false, skipped: 'Drive 미연결' };
   try {
@@ -245,7 +247,17 @@ export async function runAcquire(plan: AcquirePlan, deps: AcquireDeps): Promise<
     // 직접 등록한 원문: 이 기기의 원본 PDF로만 올리고, 기록은 fulltext에 (공개 원문 기록 pdfSource는 건드리지 않음)
     if (m && isManualFulltext(m)) {
       if (!m.fulltext!.drive?.fileId && deps.sha256) {
-        const r = await manualDriveUpload(m, await deps.loadLocal(id).catch(() => undefined), { sha256: deps.sha256, drive: deps.manualDrive, now });
+        // 원본 없음과 읽기 오류를 구분 (오류면 다시 시도로 해결될 수 있음)
+        let pdf: Blob | undefined;
+        let lookupError: string | undefined;
+        try {
+          pdf = await deps.loadLocal(id);
+        } catch (e) {
+          lookupError = msg(e);
+        }
+        const r = lookupError
+          ? { fulltext: { ...m.fulltext!, origin: 'manual' as const, drive: { ...m.fulltext!.drive, message: `${MANUAL_LOOKUP_ERROR} (${lookupError.slice(0, 120)})` } }, uploaded: false, skipped: MANUAL_LOOKUP_ERROR }
+          : await manualDriveUpload(m, pdf, { sha256: deps.sha256, drive: deps.manualDrive, now });
         update(id, { fulltext: r.fulltext });
         if (r.uploaded) run.uploaded++;
         else if (r.skipped && deps.manualDrive) run.failed++;
@@ -253,7 +265,7 @@ export async function runAcquire(plan: AcquirePlan, deps: AcquireDeps): Promise<
       deps.onProgress?.(++done, total);
       continue;
     }
-    let pdf = m ? await deps.loadLocal(id) : undefined;
+    let pdf = m ? await deps.loadLocal(id).catch(() => undefined) : undefined; // 공개 원문: 읽기 오류는 기존처럼 '없음'으로 (다시 받기로 복구)
     // 이 기기에 PDF가 없으면(다른 기기에서 확보한 경우) 같은 공개 원문을 다시 받아, 기록된 해시와 같을 때만 올린다
     if (m && !pdf && deps.refetch && deps.sha256 && m.pdfSource?.sha256 && (m.pdfSource.doi || m.pdfSource.openalexId)) {
       const again = await deps.refetch(m).catch(() => undefined);

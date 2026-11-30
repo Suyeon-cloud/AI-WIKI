@@ -5,7 +5,7 @@ import { authUser } from '../lib/auth';
 import { supabase } from '../lib/supabase';
 import { readPdf } from '../lib/pdf';
 import { buildFullText, fullTextMeta } from '../lib/fulltext';
-import { loadPdf, saveFullText, savePdf } from '../lib/fulltext-store';
+import { loadPdfChecked, saveFullText, savePdf } from '../lib/fulltext-store';
 import { PROJECT_SUBFOLDERS, folderName } from '../lib/projects';
 import { safeFileName } from '../lib/utils';
 import { manualDriveUploader, oaDriveUploader, sha256 } from '../lib/pdf-drive';
@@ -16,6 +16,7 @@ import { acquireState, acquireSummary, filterAcquire, pdfDriveState, planAcquire
 import { finalSelectedIds } from '../lib/triage';
 import { useConnections } from './Sidebar';
 import { useNav } from './ProjectDialog';
+import { PdfReattach } from './PdfReattach';
 import { Card, Empty, Modal, StatusBadge } from './ui';
 
 const MAX_PAGES = 1000;
@@ -104,7 +105,7 @@ export function PdfAcquirePanel({ project, materials, picked }: { project: Proje
       },
       sha256,
       saveLocal: (id, pdf) => savePdf(userId, id, pdf).then(() => undefined),
-      loadLocal: (id) => loadPdf(userId, id),
+      loadLocal: (id) => loadPdfChecked(userId, id), // 원본 없음(undefined)과 읽기 오류(throw)를 구분
       drive: conn.drive ? oaDriveUploader(project) : undefined,
       // 직접 등록한 원문 PDF (같은 자료 ID·같은 해시일 때만 기존 파일 재사용)
       manualDrive: conn.drive ? manualDriveUploader(project) : undefined,
@@ -282,6 +283,8 @@ export function PdfAcquirePanel({ project, materials, picked }: { project: Proje
           </ul>
         </Modal>
       )}
+      {/* 이 기기에 원본이 없는 직접 등록 원문: PC의 같은 PDF를 골라 다시 연결 (다시 등록·추출 없음) */}
+      <PdfReattach project={project} materials={materials} />
     </>
   );
 }

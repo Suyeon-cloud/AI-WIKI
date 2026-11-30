@@ -65,6 +65,25 @@ export async function loadPdf(userId: string, materialId: string): Promise<Blob 
   return b instanceof Blob ? b : undefined;
 }
 
+/** 원본 PDF 보관 결과: 실패하면 이유를 돌려준다 (저장 공간 부족·다른 탭이 저장소를 잡고 있음 등) */
+export async function savePdfChecked(userId: string, materialId: string, pdf: Blob): Promise<{ ok: true } | { ok: false; reason: string }> {
+  if (!SAFE_ID.test(materialId)) return { ok: false, reason: '자료 ID 형식이 올바르지 않습니다.' };
+  try {
+    await run('readwrite', (s) => s.put(pdf, key(userId, materialId)), PDF_STORE);
+    return { ok: true };
+  } catch (e) {
+    const m = e instanceof Error ? e.message : String(e);
+    return { ok: false, reason: /quota|space|저장 공간/i.test(m) ? '브라우저 저장 공간이 부족합니다.' : m.slice(0, 200) };
+  }
+}
+
+/** 원본 PDF 읽기: 없음과 읽기 오류를 구분한다 (오류면 throw — 호출 측이 '조회 오류'로 안내) */
+export async function loadPdfChecked(userId: string, materialId: string): Promise<Blob | undefined> {
+  if (!SAFE_ID.test(materialId)) return undefined;
+  const b = await run<unknown>('readonly', (s) => s.get(key(userId, materialId)), PDF_STORE);
+  return b instanceof Blob ? b : undefined;
+}
+
 export interface SaveResult {
   cloud: boolean;
   /** 클라우드에 못 올린 이유 (로컬에는 저장됨) */

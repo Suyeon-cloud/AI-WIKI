@@ -23,7 +23,9 @@ import type { TriageAi } from '../src/types';
 import { addedSincePicks, picksPatch, restorePicks } from '../src/lib/analysis-picks';
 import { materialDoi, normPdfSource, planPdfFetch, withPdfSource } from '../src/lib/pdf-source';
 import { checkOaPdfs, manualLinks, pdfDois, requestOaPdf, verifyPdfIdentity, type OaResponse } from '../src/lib/oa-pdf';
-import { acquireState, acquireSummary, driveUploader, filterAcquire, planAcquire, runAcquire, type AcquireDeps, isManualFulltext, pdfDriveState, needsDrive, manualDriveUpload, MANUAL_NO_LOCAL } from '../src/lib/pdf-acquire';
+import { acquireState, acquireSummary, driveUploader, filterAcquire, planAcquire, runAcquire, type AcquireDeps, isManualFulltext, pdfDriveState, needsDrive, manualDriveUpload, MANUAL_NO_LOCAL, MANUAL_LOOKUP_ERROR } from '../src/lib/pdf-acquire';
+import { canLink, matchPdfFiles, reattachAndUpload, reattachTargets, type PickedPdf } from '../src/lib/pdf-reattach';
+import { PERSIST_DENIED, ensurePersistentStorage } from '../src/lib/storage-persist';
 import { matchCandidates, requestOaSearch, titleSimilarity, type SearchResponse } from '../src/lib/oa-search';
 import { PDF_STATUS_LABEL } from '../src/lib/pdf-source';
 import { applySaveRecord, changedProjects, eventLabel, formatSave, MAX_EVENTS, parseSave, recordSaves, type SaveChange } from '../src/lib/project-history';
@@ -42,7 +44,7 @@ import { PAPER_MAX_TOKENS, autoSectionIds, cacheHit, collectionRequest, compactB
 import { planTranscriptEnrich, summarizeTranscript, transcriptPatch, type YtField } from '../src/lib/yt-enrich';
 import { buildThesisHwpx, colWidths, splitTallRows, thesisXml, zipStore, type HwpxFigure, type ThesisDoc } from '../src/lib/hwpx';
 import sampleThesis from '../.claude/skills/hufs-thesis-writing/examples/sample-thesis.json';
-import type { Analysis, AppState, Bib, CompareCard, Material, Project, SynthesisDoc, ThesisChapter, ThesisFigure } from '../src/types';
+import type { Analysis, AppState, FullTextInfo, Bib, CompareCard, Material, Project, SynthesisDoc, ThesisChapter, ThesisFigure } from '../src/types';
 import { claimSupport, effectiveResult, emptyResult, newSynthesisDoc, normClaim, normCompare, normSynthesisDoc, orphanPaths, rehomeSyntheses, revertClaimEdit, setClaimEdit, synthesisCriteria, synthesisPath, synthesisState, trashProjectSyntheses } from '../src/lib/synthesis';
 import { createSynthesisStore, SynthesisConflictError } from '../src/lib/synthesis-store';
 import { effectiveCompare, parseCompareBatch, planCompare, runCompare, setCompareEdit } from '../src/lib/compare';
@@ -2848,6 +2850,111 @@ async function manualPdfDriveTests() {
   ok(!isManualFulltext({ ...OA }) && planAcquire([OA], { driveOn: true }).driveRetry.length === 0, '공개 원문으로 저장·업로드된 자료는 대상 아님');
 }
 
+/* ───────── 17-28. 원본 PDF 다시 연결 ───────── */
+async function reattachPdfTests() {
+  section('17-28. 원본 PDF 다시 연결: 파일명·쪽수·해시 비교 · 연구자 확인 · 불일치·모호 자동 연결 금지 · 기존 기록 보존 · 저장·조회 오류 구분');
+  const shaOf = (body: string) => [...body].map((c) => c.charCodeAt(0).toString(16).padStart(2, '0')).join('').padEnd(64, '0').slice(0, 64);
+  const hex = async (b: Blob) => shaOf(await b.text());
+  const ftOf = (extra: Record<string, unknown> = {}) => ({ hash: 'txt', fileName: 'paper.pdf', pages: 10, chars: 5000, sections: 4, savedAt: '2026-11-20T00:00:00.000Z', cloud: true, ...extra });
+  const mk = (id: string, extra: Record<string, unknown> = {}) =>
+    normalizeMaterial({ id, title: `원문 ${id}`, sourceType: 'PDF', createdAt: '2026-11-01T00:00:00.000Z', projectId: 'PR', bib: { author: '홍길동', year: '2021', publisher: '학회' }, keywords: ['AI'], triage: { final: { tier: '핵심', topics: ['이미지'], selected: true, at: '2026-11-21T00:00:00Z' } }, ...extra })!;
+  const P = (index: number, name: string, pages: number | null, body: string): PickedPdf => ({ index, name, size: body.length, pages, sha256: shaOf(body) });
+
+  const A = mk('A', { fulltext: ftOf({ fileName: 'a.pdf', pages: 10 }) }); // 이름+쪽수 일치
+  const B = mk('B', { fulltext: ftOf({ fileName: 'b.pdf', pages: 12 }) }); // 같은 이름이지만 쪽수 다름 → 불일치
+  const C = mk('C', { fulltext: ftOf({ origin: 'manual', fileName: 'c-old-name.pdf', pages: 8, pdfSha256: shaOf('%PDF c') }) }); // 해시 기록 → 이름 달라도 해시로 확정
+  const D = mk('D', { fulltext: ftOf({ fileName: 'same.pdf', pages: 9 }) }); // 같은 파일 이름 원문이 둘 → 모호
+  const E = mk('E', { fulltext: ftOf({ fileName: 'same.pdf', pages: 9 }) });
+  const F = mk('F', { fulltext: ftOf({ fileName: 'renamed-on-disk.pdf', pages: 7 }) }); // 이름 다른 파일만 있음 → 직접 선택
+  const G = mk('G', { fulltext: ftOf({ fileName: 'g.pdf', pages: 30 }) }); // 맞는 파일 없음
+  const H = mk('H', { fulltext: ftOf({ origin: 'manual', fileName: 'h.pdf', pages: 5, pdfSha256: shaOf('%PDF h-orig') }) }); // 해시가 다른 같은 이름 파일 → 불일치
+  const UP = mk('UP', { fulltext: ftOf({ origin: 'manual', fileName: 'up.pdf', drive: { fileId: 'drive-file-uploaded-1', at: '2026-11-30T00:00:00.000Z' } }) }); // 이미 업로드(21건 중 하나)
+  const OA = mk('OA', { fulltext: ftOf({ origin: 'oa' }), pdfSource: { status: 'saved', provider: 'openalex', doi: '10.1000/oa', checkedAt: '2026-11-20T00:00:00.000Z' } });
+  const all = [A, B, C, D, E, F, G, H, UP, OA];
+  const missing = new Set(['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'UP', 'OA']);
+  const targets = reattachTargets(all, missing);
+  ok(targets.map((m) => m.id).join() === 'A,B,C,D,E,F,G,H', '다시 연결 대상: 직접 등록 · Drive 미업로드 · 이 기기 원본 없음 (업로드 완료·공개 원문 제외)');
+  ok(reattachTargets(all, new Set(['A'])).map((m) => m.id).join() === 'A', '이 기기에 원본이 있는 자료는 대상 아님 (Drive 업로드만 다시로)');
+
+  const files = [
+    P(0, 'a.pdf', 10, '%PDF a'),
+    P(1, 'b.pdf', 11, '%PDF b'),
+    P(2, 'c-new-name.pdf', 8, '%PDF c'),
+    P(3, 'same.pdf', 9, '%PDF same1'),
+    P(4, 'Same.PDF', 9, '%PDF same2'),
+    P(5, 'disk-name.pdf', 7, '%PDF f'),
+    P(6, 'h.pdf', 5, '%PDF h-other'),
+    P(7, 'broken.pdf', null, '%PDF broken'),
+    P(8, 'extra.pdf', 99, '%PDF extra'),
+  ];
+  const { rows, unused } = matchPdfFiles(targets, files);
+  const R = (id: string) => rows.find((r) => r.materialId === id)!;
+  ok(R('A').status === 'match' && R('A').fileIndex === 0, '파일 이름·쪽수 일치 → 연결 제안');
+  ok(R('B').status === 'mismatch' && R('B').fileIndex === undefined && R('B').candidates.length === 0 && /쪽수 다름/.test(R('B').reasons.join()), '같은 이름이지만 쪽수 다름 → 불일치 (연결 불가)');
+  ok(R('C').status === 'match' && R('C').fileIndex === 2 && R('C').reasons.includes('원본 해시 일치'), '기록된 해시와 같은 파일 → 이름이 달라도 같은 원본으로 확정');
+  ok(R('D').status === 'ambiguous' && R('E').status === 'ambiguous' && R('D').fileIndex === undefined && R('D').candidates.join() === '3,4', '같은 이름 원문·파일이 여럿 → 모호 (자동 연결 안 함, 쪽수 맞는 파일만 후보)');
+  ok(R('F').status === 'choose' && R('F').fileIndex === undefined && R('F').candidates.join() === '5', '이름이 다른 파일만 있음 → 쪽수가 맞는 파일을 연구자가 직접 선택');
+  ok(R('G').status === 'none' && R('G').candidates.length === 0, '맞는 파일 없음');
+  ok(R('H').status === 'mismatch' && /해시/.test(R('H').reasons.join()), '같은 이름이지만 기록된 해시와 다름 → 불일치');
+  ok(unused.join() === '1,6,7,8' && !canLink(A.fulltext!, files[7]).ok, '어느 원문에도 맞지 않는 파일 (쪽수 읽기 실패 포함)은 따로 표시');
+
+  // 연결 실행: 연구자가 확인한 짝만
+  const blobs = ['%PDF a', '%PDF b', '%PDF c', '%PDF same1', '%PDF same2', '%PDF f', '%PDF h-other', '%PDF broken', '%PDF extra'].map((b, i) => new File([b], files[i].name, { type: 'application/pdf' }));
+  const store = new Map<string, Material>(all.map((m) => [m.id, m]));
+  const before = JSON.stringify(all.map((m) => [m.id, m.title, m.bib, m.triage, m.keywords, m.fulltext!.hash, m.fulltext!.pages, m.fulltext!.chars, m.fulltext!.sections]));
+  const driveFiles: { id: string; mid: string; sha: string }[] = [];
+  const drive = driveUploader({
+    folder: async () => 'folder-PR',
+    find: async (_p, mid, sha) => driveFiles.find((f) => f.mid === mid && f.sha === sha)?.id ?? null,
+    create: async (_n, _b, _p, props) => { const f = { id: `drive-re-${driveFiles.length}`, mid: props.aiwikiMaterialId, sha: props.aiwikiSha256 }; driveFiles.push(f); return f; },
+    name: (m, sha) => `${m.id} ${sha.slice(0, 8)}.pdf`,
+  });
+  const saved = new Map<string, Blob>();
+  const savePdfFake = async (id: string, pdf: Blob) => (id === 'F' ? { ok: false as const, reason: '브라우저 저장 공간이 부족합니다.' } : (saved.set(id, pdf), { ok: true as const }));
+  const update = (id: string, patch: { fulltext: FullTextInfo }) => store.set(id, normalizeMaterial(JSON.parse(JSON.stringify({ ...store.get(id)!, ...patch })))!);
+  const res = await reattachAndUpload(
+    [
+      { material: A, file: blobs[0], picked: files[0] },
+      { material: C, file: blobs[2], picked: files[2] },
+      { material: D, file: blobs[3], picked: files[3] }, // 연구자가 모호한 행에서 직접 고름
+      { material: F, file: blobs[5], picked: files[5] }, // 이름 다른 파일을 직접 고름 (보관 실패 가정)
+      { material: B, file: blobs[1], picked: files[1] }, // 불일치 — 화면에서 막히지만 엔진에서도 다시 확인
+      { material: UP, file: blobs[0], picked: files[0] }, // 이미 업로드 — 재처리 안 함
+    ],
+    { savePdf: savePdfFake, sha256: hex, drive, update, now: () => new Date('2026-11-30T10:00:00.000Z') },
+  );
+  ok(res.linked.join() === 'A,C,D,F' && res.uploaded.join() === 'A,C,D,F', '확인한 짝만 연결·Drive 업로드 (모호·이름 다른 파일도 연구자가 고른 것만)');
+  ok(res.skipped.map((s) => s.id).join() === 'B,UP' && /쪽수 다름/.test(res.skipped[0].reason), '불일치·이미 업로드된 자료는 엔진에서도 다시 막음 (업로드 완료 21건 재처리 없음)');
+  ok(res.saveFailed.length === 1 && res.saveFailed[0].id === 'F' && /저장 공간/.test(res.saveFailed[0].reason) && !!store.get('F')!.fulltext!.drive?.fileId, '이 기기 보관 실패는 따로 알리고, Drive 업로드는 고른 파일로 진행');
+  ok(store.get('A')!.fulltext!.origin === 'manual' && store.get('A')!.fulltext!.pdfSha256 === shaOf('%PDF a') && saved.has('A') && store.get('D')!.fulltext!.pdfSha256 === shaOf('%PDF same1'), '연결 기록: 출처·원본 해시·Drive 파일 · 이 기기에 원본 보관');
+  ok(JSON.stringify(all.map((m) => { const x = store.get(m.id)!; return [x.id, x.title, x.bib, x.triage, x.keywords, x.fulltext!.hash, x.fulltext!.pages, x.fulltext!.chars, x.fulltext!.sections]; })) === before && store.get('UP')!.fulltext!.drive?.fileId === 'drive-file-uploaded-1', '원문 텍스트·서지·분류·선택·키워드 그대로 · 업로드 완료 자료 기록 그대로');
+  ok(planAcquire([...store.values()], { driveOn: true }).driveRetry.join() === 'B,E,G,H,OA', '연결한 자료는 업로드 대상에서 빠지고 남은 것만 (Drive 기록 없는 공개 원문 OA는 기존대로 대상)');
+  // 다시 연결해도 같은 파일이면 Drive에 새로 만들지 않음 (같은 자료 ID·해시 재사용)
+  const n0 = driveFiles.length;
+  const again = await reattachAndUpload([{ material: { ...A, fulltext: { ...A.fulltext! } }, file: blobs[0], picked: files[0] }], { savePdf: savePdfFake, sha256: hex, drive, update });
+  ok(again.uploaded.length === 1 && driveFiles.length === n0, '같은 자료·같은 파일은 Drive에 다시 만들지 않음 (기존 중복 방지 유지)');
+  // Drive 미연결: 이 기기에만 연결, 업로드는 나중에
+  const offline = await reattachAndUpload([{ material: G, file: new File(['%PDF g'], 'g.pdf'), picked: P(0, 'g.pdf', 30, '%PDF g') }], { savePdf: savePdfFake, sha256: hex, update });
+  ok(offline.linked.join() === 'G' && offline.uploaded.length === 0 && /미연결/.test(store.get('G')!.fulltext!.drive!.message!) && saved.has('G'), 'Drive 미연결: 원본은 이 기기에 연결, 연결 후 Drive 업로드만 다시');
+
+  // 원본 없음 · 읽기 오류 구분
+  const lk = mk('LK', { fulltext: ftOf({ fileName: 'lk.pdf' }) });
+  const lkStore = new Map<string, Material>([['LK', lk], ['NO', mk('NO', { fulltext: ftOf({ fileName: 'no.pdf' }) })]]);
+  const lkDeps: AcquireDeps = {
+    get: (id) => lkStore.get(id),
+    update: (id, patch) => lkStore.set(id, normalizeMaterial(JSON.parse(JSON.stringify({ ...lkStore.get(id)!, ...patch })))!),
+    check: async () => { throw new Error('호출 안 함'); },
+    extract: async () => { throw new Error('호출 안 함'); },
+    saveLocal: async () => undefined,
+    loadLocal: async (id) => { if (id === 'LK') throw new Error('저장소를 열 수 없음'); return undefined; },
+    sha256: hex,
+    manualDrive: drive,
+  };
+  await runAcquire(planAcquire([...lkStore.values()], { driveOn: true }), lkDeps);
+  ok(lkStore.get('LK')!.fulltext!.drive!.message!.startsWith(MANUAL_LOOKUP_ERROR) && lkStore.get('NO')!.fulltext!.drive!.message === MANUAL_NO_LOCAL && /원본 PDF 다시 연결/.test(MANUAL_NO_LOCAL), '원본 읽기 오류와 원본 없음을 구분해 안내 (없음은 다시 연결로)');
+  ok((await ensurePersistentStorage()) === 'unsupported' && /영구 저장/.test(PERSIST_DENIED), '영구 저장 요청 (지원하지 않는 환경은 unsupported로 안전하게)');
+}
+
 (async () => {
   await storageTests();
   await backupTests();
@@ -2870,6 +2977,7 @@ async function manualPdfDriveTests() {
   writingLinkTests();
   await hwpxFigureTests();
   await manualPdfDriveTests();
+  await reattachPdfTests();
   console.log(`\n${failed ? '실패' : '모두 통과'}: ${passed}건 통과, ${failed}건 실패`);
   process.exit(failed ? 1 : 0);
 })().catch((e) => {

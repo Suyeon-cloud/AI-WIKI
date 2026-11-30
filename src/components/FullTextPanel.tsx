@@ -7,7 +7,8 @@ import { useConnections } from './Sidebar';
 import { authUser } from '../lib/auth';
 import { readPdf } from '../lib/pdf';
 import { EXTRACTOR_VERSION, buildFullText, fullTextMeta } from '../lib/fulltext';
-import { deleteFullText, loadPdf, saveFullText, savePdf } from '../lib/fulltext-store';
+import { deleteFullText, loadPdf, saveFullText, savePdfChecked } from '../lib/fulltext-store';
+import { PERSIST_DENIED, ensurePersistentStorage } from '../lib/storage-persist';
 import { formatDate } from '../lib/utils';
 import { Card } from './ui';
 
@@ -50,7 +51,13 @@ export function FullTextPanel({ m }: { m: Material }) {
       const doc = buildFullText(m.id, fileName, pdf.pages, pdf.numPages, new Date(), { expectHangul });
       setBusy('원문을 저장하는 중…');
       const r = await saveFullText(userId, doc);
-      if (keepPdf) await savePdf(userId, m.id, file);
+      // 원본 PDF 보관: 브라우저 영구 저장을 요청하고, 보관에 실패하면 알린다 (원문 등록은 그대로 완료)
+      if (keepPdf) {
+        const persist = await ensurePersistentStorage();
+        const kept = await savePdfChecked(userId, m.id, file);
+        if (!kept.ok) toast(`원본 PDF를 이 브라우저에 보관하지 못했습니다 (${kept.reason}). 원문 등록은 완료되며, Drive가 연결돼 있으면 지금 올리는 파일로 원본을 보관합니다.`, 'error');
+        else if (persist === 'denied') toast(PERSIST_DENIED, 'info');
+      }
       // 원본 PDF 출처·해시: 같은 PDF로 다시 추출하면 출처·Drive 기록을 그대로, 새 PDF를 등록하면 직접 등록 기록을 새로
       // (원본을 바꾸면 Drive 기록도 새로 시작 — 옛 Drive 파일을 새 원문의 것으로 잘못 가리키지 않게)
       const pdfSha = await sha256(file);
