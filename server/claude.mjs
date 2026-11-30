@@ -85,10 +85,12 @@ export function createClaudeHandler(env, deps = {}) {
         heartbeat = setInterval(() => send({ type: 'ping' }), 10000);
         stream.on('text', (text) => send({ type: 'text', text }));
         void stream.finalMessage().then((message) => {
-          if (message.stop_reason === 'max_tokens') return send({ type: 'error', error: '응답이 길어 중간에 끊겼습니다. 범위를 줄여 다시 시도해 주세요.' });
-          if (message.stop_reason === 'refusal') return send({ type: 'error', error: 'AI가 요청에 응답하지 않았습니다. 요청 내용을 바꿔 주세요.' });
           const u = message.usage ?? {};
-          send({ type: 'done', model: message.model, usage: { inputTokens: u.input_tokens ?? 0, outputTokens: u.output_tokens ?? 0, cacheReadTokens: u.cache_read_input_tokens ?? 0, cacheWriteTokens: u.cache_creation_input_tokens ?? 0 } });
+          const usage = { inputTokens: u.input_tokens ?? 0, outputTokens: u.output_tokens ?? 0, cacheReadTokens: u.cache_read_input_tokens ?? 0, cacheWriteTokens: u.cache_creation_input_tokens ?? 0 };
+          // 끊긴 응답은 쓰지 않는다 — 호출 측이 범위를 나누거나 상한을 늘려 다시 요청하도록 code와 사용량(비용 발생분)을 함께 알림
+          if (message.stop_reason === 'max_tokens') return send({ type: 'error', code: 'max_tokens', usage, error: '응답이 길어 중간에 끊겼습니다. 범위를 줄여 다시 시도해 주세요.' });
+          if (message.stop_reason === 'refusal') return send({ type: 'error', error: 'AI가 요청에 응답하지 않았습니다. 요청 내용을 바꿔 주세요.' });
+          send({ type: 'done', model: message.model, usage });
         }).catch((e) => send({ type: 'error', error: controller.signal.aborted ? '응답 제한 시간을 초과했거나 요청이 취소되었습니다.' : upstreamError(e) }))
           .finally(() => { cleanup(); try { output.close(); } catch { /* cancelled */ } });
       },

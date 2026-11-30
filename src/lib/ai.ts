@@ -51,7 +51,10 @@ export function aiState() {
   return { configured: hasKey && status.userId === authUser()?.id && status.configured, hasKey, message: hasKey ? status.message : '이 탭에서 사용할 본인 Claude API 키를 입력해 주세요.', effort };
 }
 export function setEffort(effort: Effort) { try { localStorage.setItem(effortKey(), effort); } catch { /* session */ } emit(); }
-export class AiError extends Error {}
+export class AiError extends Error {
+  /** 'max_tokens': 출력 상한에 걸려 끊김 (usage: 그 요청에서 이미 쓴 양) */
+  constructor(message: string, readonly code?: string, readonly usage?: Usage) { super(message); }
+}
 async function credentials() {
   if (!supabase || !authUser()) throw new AiError('먼저 Google 계정으로 로그인해 주세요.');
   const { data: { session }, error } = await supabase.auth.getSession();
@@ -105,7 +108,7 @@ export async function generate<T = string>(o: {
         const line = pending.slice(0,newline); pending = pending.slice(newline+1);
         if (!line) continue;
         const item = JSON.parse(line);
-        if (item.type === 'error') throw new AiError(item.error);
+        if (item.type === 'error') throw new AiError(item.error, typeof item.code === 'string' ? item.code : undefined, item.usage);
         if (item.type === 'text') { text += item.text; o.onProgress?.(text.length); }
         if (item.type === 'done') { done = true; model = item.model; usage = item.usage; }
       }

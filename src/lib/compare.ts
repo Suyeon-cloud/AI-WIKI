@@ -14,13 +14,20 @@ import { COMPARE_FIELDS, type CompareBasis, type CompareCard, type CompareField,
 import { estimateTokens, queryTerms, selectSections, textHash, verifyEvidence, type FullTextDoc, type Section } from './fulltext';
 import { withEdits } from './analysis-edits';
 import { viewBlockReason, viewHash } from './base-view';
-import { estimate, type CallPlan, type CostSettings, type Estimate } from './ai-cost';
+import { estimate, type CallPlan, type CostSettings, type Estimate, type Usage } from './ai-cost';
 import type { TriageGenerate } from './triage';
+import { MAX_OUTPUT_TOKENS, isOutputLimit, limitUsage, raisedLimit } from './output-limit';
 
 export const COMPARE_VERSION = 1;
 export const COMPARE_BATCH = 8;
 export const COMPARE_BATCH_INPUT_TOKENS = 20_000;
-export const COMPARE_OUT_PER_ITEM = 700;
+/**
+ * 출력 상한 = 기본 + 자료당. 상한에는 생각(adaptive thinking) 토큰도 들어간다.
+ * 자료 1건 = 항목 5개 × (한국어 설명 + 원문 그대로 옮긴 인용 + 절 이름) — 700토큰/건으로는 8건 묶음이 끊겼다.
+ */
+export const COMPARE_OUT_BASE = 1_500;
+export const COMPARE_OUT_PER_ITEM = 1_400;
+export const compareMaxTokens = (n: number) => Math.min(MAX_OUTPUT_TOKENS, COMPARE_OUT_BASE + COMPARE_OUT_PER_ITEM * n);
 const SOURCE_CHARS = 3500;
 /** 추론으로 채우면 안 되는 항목 (없는 결과·한계를 만들지 않음) */
 const NO_INFERENCE: CompareField[] = ['results', 'limitations'];
@@ -202,7 +209,7 @@ export function planCompare(ms: Material[], p: Project, model: string, cost: Cos
   const calls: CallPlan[] = batches.map((b, i) => ({
     label: `비교 카드 ${i + 1}/${batches.length} (${b.length}건)`,
     inputTokens: estimateTokens(COMPARE_SYSTEM + JSON.stringify(COMPARE_SCHEMA) + compareContent(p, b)),
-    maxOutputTokens: 300 + COMPARE_OUT_PER_ITEM * b.length,
+    maxOutputTokens: compareMaxTokens(b.length),
   }));
   return { blocked: viewBlockReason(p.defaultView, 'AI 분석'), reused, local, batches, calls, estimate: estimate(model, calls, cost) };
 }
@@ -260,33 +267,70 @@ export interface CompareRun {
   message?: string;
   doneBatches: number;
   failed: string[];
+  /** 출력 초과로 나눠·늘려 다시 보낸 호출 수 (계획 외 추가 호출) */
+  retries: number;
+  /** 끊긴 요청의 사용량 (비용 발생분, 서버가 알려 준 만큼) */
+  wasted: Usage[];
 }
 
-/** 묶음마다 onBatch로 카드를 넘긴다 (호출 측이 바로 저장 → 중단·실패해도 다음 실행 때 남은 자료만) */
+/**
+ * 묶음마다 onBatch로 카드를 넘긴다 (호출 측이 바로 저장 → 중단·실패해도 다음 실행 때 남은 자료만 — 완료 카드는 지문으로 재사용).
+ * 출력이 상한에 걸려 끊기면 잘린 응답은 버리고 그 묶음만 반으로 나눠 다시 요청한다 (끝난 묶음은 다시 부르지 않음).
+ * 1건까지 나눠도 끊기면 그 1건의 출력 상한을 늘려(서버 상한까지) 다시 요청하고, 그래도 끊기면 멈춘다.
+ */
 export async function runCompare(
   p: Project,
   plan: Pick<ComparePlan, 'batches'>,
   ms: Material[],
-  o: { model: string; generate: TriageGenerate; onBatch: (cards: Map<string, CompareCard>, info: { batch: number; batches: number; failed: string[]; problems: string[] }) => void; signal?: AbortSignal; blocked?: () => boolean; now?: () => Date },
+  o: {
+    model: string;
+    generate: TriageGenerate;
+    onBatch: (cards: Map<string, CompareCard>, info: { batch: number; batches: number; failed: string[]; problems: string[]; retries: number }) => void;
+    signal?: AbortSignal;
+    blocked?: () => boolean;
+    now?: () => Date;
+  },
 ): Promise<CompareRun> {
   const reason = viewBlockReason(p.defaultView, 'AI 분석');
-  if (reason) return { completed: false, reason: 'blocked', message: reason, doneBatches: 0, failed: [] };
+  if (reason) return { completed: false, reason: 'blocked', message: reason, doneBatches: 0, failed: [], retries: 0, wasted: [] };
   const byId = new Map(ms.map((m) => [m.id, m]));
   const failed: string[] = [];
+  const wasted: Usage[] = [];
+  let retries = 0;
   for (let i = 0; i < plan.batches.length; i++) {
-    if (o.signal?.aborted) return { completed: false, reason: 'stopped', doneBatches: i, failed };
-    if (o.blocked?.()) return { completed: false, reason: 'save_failed', doneBatches: i, failed };
-    const batch = plan.batches[i];
-    try {
-      const res = await o.generate({ system: COMPARE_SYSTEM, content: compareContent(p, batch), schema: COMPARE_SCHEMA as unknown as Record<string, unknown>, maxTokens: 300 + COMPARE_OUT_PER_ITEM * batch.length, effort: 'low', model: o.model, signal: o.signal });
-      const parsed = parseCompareBatch(res.data, batch, byId, p, res.model || o.model, o.now?.());
-      failed.push(...parsed.failed);
-      o.onBatch(parsed.cards, { batch: i + 1, batches: plan.batches.length, failed: parsed.failed, problems: parsed.problems });
-    } catch (e) {
-      return { completed: false, reason: o.signal?.aborted ? 'stopped' : 'error', message: e instanceof Error ? e.message : String(e), doneBatches: i, failed };
+    const stop = (r: Omit<CompareRun, 'doneBatches' | 'failed' | 'retries' | 'wasted'>): CompareRun => ({ ...r, doneBatches: i, failed, retries, wasted });
+    // 이 묶음의 남은 조각 (처음엔 묶음 전체, 끊기면 반씩)
+    const parts: { items: CompareItem[]; maxTokens: number }[] = [{ items: plan.batches[i], maxTokens: compareMaxTokens(plan.batches[i].length) }];
+    while (parts.length) {
+      if (o.signal?.aborted) return stop({ completed: false, reason: 'stopped' });
+      if (o.blocked?.()) return stop({ completed: false, reason: 'save_failed' });
+      const part = parts.shift()!;
+      try {
+        const res = await o.generate({ system: COMPARE_SYSTEM, content: compareContent(p, part.items), schema: COMPARE_SCHEMA as unknown as Record<string, unknown>, maxTokens: part.maxTokens, effort: 'low', model: o.model, signal: o.signal });
+        const parsed = parseCompareBatch(res.data, part.items, byId, p, res.model || o.model, o.now?.());
+        failed.push(...parsed.failed);
+        o.onBatch(parsed.cards, { batch: i + 1, batches: plan.batches.length, failed: parsed.failed, problems: parsed.problems, retries });
+      } catch (e) {
+        if (o.signal?.aborted) return stop({ completed: false, reason: 'stopped' });
+        if (!isOutputLimit(e)) return stop({ completed: false, reason: 'error', message: e instanceof Error ? e.message : String(e) });
+        const u = limitUsage(e);
+        if (u) wasted.push(u);
+        if (part.items.length > 1) {
+          const half = Math.ceil(part.items.length / 2);
+          const a = part.items.slice(0, half);
+          const b = part.items.slice(half);
+          parts.unshift({ items: a, maxTokens: compareMaxTokens(a.length) }, { items: b, maxTokens: compareMaxTokens(b.length) });
+          retries += 2;
+          continue;
+        }
+        const raised = raisedLimit(part.maxTokens);
+        if (raised === null) return stop({ completed: false, reason: 'error', message: `‘${part.items[0].title.slice(0, 40)}’ 1건의 비교 카드 응답이 출력 상한(${MAX_OUTPUT_TOKENS.toLocaleString()}토큰)을 넘어 멈췄습니다. 끝난 비교 카드는 저장되어 있어 다시 실행하면 남은 자료만 만듭니다.` });
+        parts.unshift({ items: part.items, maxTokens: raised });
+        retries += 1;
+      }
     }
   }
-  return { completed: true, doneBatches: plan.batches.length, failed };
+  return { completed: true, doneBatches: plan.batches.length, failed, retries, wasted };
 }
 
 /* ───────── 연구자 수정 · 화면 값 ───────── */

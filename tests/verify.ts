@@ -47,11 +47,12 @@ import sampleThesis from '../.claude/skills/hufs-thesis-writing/examples/sample-
 import type { Analysis, AppState, FullTextInfo, Bib, CompareCard, Material, Project, SynthesisDoc, ThesisChapter, ThesisFigure } from '../src/types';
 import { claimSupport, effectiveResult, emptyResult, newSynthesisDoc, normClaim, normCompare, normSynthesisDoc, orphanPaths, rehomeSyntheses, revertClaimEdit, setClaimEdit, synthesisCriteria, synthesisPath, synthesisState, trashProjectSyntheses } from '../src/lib/synthesis';
 import { createSynthesisStore, SynthesisConflictError } from '../src/lib/synthesis-store';
-import { effectiveCompare, parseCompareBatch, planCompare, runCompare, setCompareEdit } from '../src/lib/compare';
+import { compareMaxTokens, effectiveCompare, parseCompareBatch, planCompare, runCompare, setCompareEdit } from '../src/lib/compare';
+import { MAX_OUTPUT_TOKENS, isOutputLimit, limitUsage, overflowReserveUsd, raisedLimit } from '../src/lib/output-limit';
 import { compactCompareRows, pngSize, tableRowsOf, captionChapters, checkFigures, figureLists, figureListsMarkdown, figureNumbers, resolveRefs } from '../src/lib/figures';
 import { chapterRole, chapterTerms, citeKey, figureRefsBlock, linkInfo, recommendForChapter, synthesisWritingBlock } from '../src/lib/writing-link';
 import { barSvg, checkPartition, filterItems, methodDistribution, subjectDistribution, synthesisMarkdown, tableCsv, tableMarkdown, tierDistribution, topicList, upset, upsetSvg, venn, vennSvg, yearDistribution, UNCLASSIFIED } from '../src/lib/synth-viz';
-import { FINAL_INPUT_TOKENS, FINAL_SCHEMA, TOPIC_SCHEMA, finalSections, GROUP_MAX, coverageOf, finalContent, fitFinalContent, groupByTopic, materialBlock, planSynthesis, runSynthesis, verifyClaims } from '../src/lib/synthesize';
+import { FINAL_INPUT_TOKENS, FINAL_OUT_TOKENS, FINAL_SCHEMA, TOPIC_OUT_TOKENS, TOPIC_SCHEMA, finalSections, GROUP_MAX, coverageOf, finalContent, fitFinalContent, groupByTopic, materialBlock, planSynthesis, runSynthesis, verifyClaims } from '../src/lib/synthesize';
 import obsidianNote from './fixtures/obsidian-real-note.md';
 import v1Storage from './fixtures/v1-storage.json';
 
@@ -2978,9 +2979,111 @@ async function reattachPdfTests() {
   await hwpxFigureTests();
   await manualPdfDriveTests();
   await reattachPdfTests();
+  await outputLimitTests();
   console.log(`\n${failed ? '실패' : '모두 통과'}: ${passed}건 통과, ${failed}건 실패`);
   process.exit(failed ? 1 : 0);
 })().catch((e) => {
   console.error(e);
   process.exit(1);
 });
+
+/** 17-29. 출력 상한 초과: 실패한 비교 카드 묶음만 분할 재시도 · 주제별·최종은 상한 상향 · 체크포인트 보존 · 이어서 실행 · 비용 안내 (모의 응답, AI 호출 없음) */
+async function outputLimitTests() {
+  section('17-29. 출력 상한 초과 대응: 분할 재시도 · 상한 상향 · 체크포인트 · 이어서 실행 · 추가 비용');
+  const overflow = (outputTokens: number) => Object.assign(new Error('응답이 길어 중간에 끊겼습니다. 범위를 줄여 다시 시도해 주세요.'), { code: 'max_tokens', usage: { inputTokens: 1000, outputTokens } });
+  ok(isOutputLimit(overflow(1)) && isOutputLimit(new Error('응답이 길어 중간에 끊겼습니다. 범위를 줄여 다시 시도해 주세요.')) && !isOutputLimit(new Error('API 오류')), '출력 초과 인식 (code · 이전 서버 문구) · 다른 오류와 구분');
+  eq(limitUsage(overflow(500)), { inputTokens: 1000, outputTokens: 500, cacheReadTokens: 0, cacheWriteTokens: 0 }, '끊긴 요청 사용량 읽기');
+  ok(raisedLimit(8000) === 16000 && raisedLimit(20000) === MAX_OUTPUT_TOKENS && raisedLimit(MAX_OUTPUT_TOKENS) === null, '상한은 두 배씩, 서버 상한(32,000)까지');
+
+  // 비교 카드: 실제 상황과 같은 29건 → 8+8+8+5 (4회)
+  const P = normalizeProject({ id: 'PO', name: '출력 초과', topic: 'AI 미디어 큐레이션', keywords: ['AI'], defaultView: '가'.repeat(4100), createdAt: '2026-01-01T00:00:00.000Z' })!;
+  const ABS = '이 연구의 목적은 AI 미디어 큐레이션의 교육 효과를 검증하는 것이다. 대학생 120명을 대상으로 실험을 실시하였다.';
+  const ms = Array.from({ length: 29 }, (_, i) => normalizeMaterial({ id: `o${i}`, title: `출력 자료 o${i}`, sourceType: 'PDF', createdAt: '2026-11-01T00:00:00.000Z', projectId: 'PO', abstract: `${ABS} ${i}` })!);
+  const plan = planCompare(ms, P, 'claude-sonnet-5-5', DEFAULT_COST, new Map());
+  ok(plan.batches.map((b) => b.length).join('+') === '8+8+8+5' && plan.calls.every((c, i) => c.maxOutputTokens === compareMaxTokens(plan.batches[i].length)), '29건 → 4회, 계획의 출력 상한 = 실행 상한');
+  ok(compareMaxTokens(8) >= 8 * 1400 && compareMaxTokens(8) <= MAX_OUTPUT_TOKENS, `8건 묶음 출력 상한 ${compareMaxTokens(8)} (이전 5,900) — 생각 토큰 포함 여유`);
+  const titles = (q: { content: string }) => [...q.content.matchAll(/제목: 출력 자료 (o\d+)/g)].map((m) => m[1]);
+  const reply = (q: { content: string }) => ({ data: { results: titles(q).map((_, i) => ({ id: String(i), fields: [{ field: 'purpose', text: '목적', basis: 'stated', quote: '이 연구의 목적은 AI 미디어 큐레이션의 교육 효과를 검증하는 것이다.', section: '초록', supports: 'supports' }] })) }, model: 'claude-sonnet-5-5' });
+  // (1) 5건 이상 묶음은 끊김 → 그 묶음만 반으로 나눠 다시 (끝난 묶음은 다시 부르지 않음)
+  const sent: { ids: string[]; max: number }[] = [];
+  const store = new Map(ms.map((m) => [m.id, m]));
+  const r1 = await runCompare(P, plan, ms, {
+    model: 'claude-sonnet-5-5',
+    generate: async (q) => { const ids = titles(q); sent.push({ ids, max: q.maxTokens }); if (ids.length > 4) throw overflow(q.maxTokens); return reply(q); },
+    onBatch: (cards) => cards.forEach((c, id) => store.set(id, { ...store.get(id)!, compare: c })),
+  });
+  ok(r1.completed && [...store.values()].every((m) => m.compare?.fields.purpose?.basis === 'stated'), '끊긴 묶음은 나눠 다시 요청해 29건 모두 카드 완성 (대상 30편 범위 유지)');
+  ok(sent.filter((s) => s.ids.length > 4).length === 4 && r1.retries === 8 && sent.length === 12, `끊긴 묶음 4개만 반으로 나눔 (추가 호출 ${r1.retries}회, 총 ${sent.length}회)`);
+  ok(sent.every((s) => s.max === compareMaxTokens(s.ids.length)), '나눈 조각은 그 크기에 맞는 상한으로 요청');
+  const flat = sent.filter((s) => s.ids.length <= 4).flatMap((s) => s.ids);
+  ok(flat.length === 29 && new Set(flat).size === 29, '성공한 요청에 각 자료가 정확히 한 번 (누락·중복 없음)');
+  ok(r1.wasted.length === 4 && r1.wasted.every((u) => u.inputTokens === 1000), '끊긴 요청 사용량 기록 (비용 안내용)');
+  // (2) 1건까지 나눠도 끊기면 상한을 늘려 다시, 서버 상한에서도 끊기면 멈춤 — 끝난 카드는 보존, 다음 실행은 남은 자료만
+  const st2 = new Map(ms.map((m) => [m.id, m]));
+  const maxes: number[] = [];
+  const r2 = await runCompare(P, plan, ms, {
+    model: 'claude-sonnet-5-5',
+    generate: async (q) => { const ids = titles(q); if (ids.includes('o5')) { if (ids.length === 1) maxes.push(q.maxTokens); throw overflow(q.maxTokens); } return reply(q); },
+    onBatch: (cards) => cards.forEach((c, id) => st2.set(id, { ...st2.get(id)!, compare: c })),
+  });
+  ok(!r2.completed && r2.reason === 'error' && /출력 상한/.test(r2.message!) && /남은 자료만/.test(r2.message!), '1건도 상한에서 끊기면 잘라 쓰지 않고 멈춤 · 이어서 실행 안내');
+  eq(maxes, [compareMaxTokens(1), compareMaxTokens(1) * 2, compareMaxTokens(1) * 4, compareMaxTokens(1) * 8, MAX_OUTPUT_TOKENS], '1건 상한: 두 배씩 서버 상한까지');
+  const done2 = [...st2.values()].filter((m) => m.compare).map((m) => m.id);
+  eq(done2, ['o0', 'o1', 'o2', 'o3', 'o4'], '멈추기 전 끝난 카드(체크포인트)는 저장됨');
+  const re = planCompare([...st2.values()], P, 'claude-sonnet-5-5', DEFAULT_COST, new Map());
+  ok(re.reused.length === 5 && re.batches.flat().length === 24 && !re.batches.flat().some((b) => done2.includes(b.id)), '이어서 실행: 완료 카드 5건 재사용, 남은 24건만 계획');
+  const r3 = await runCompare(P, re, [...st2.values()], { model: 'claude-sonnet-5-5', generate: async (q) => reply(q), onBatch: (cards) => cards.forEach((c, id) => st2.set(id, { ...st2.get(id)!, compare: c })) });
+  ok(r3.completed && r3.retries === 0 && [...st2.values()].every((m) => m.compare), '이어서 실행으로 나머지 완료');
+  // (3) 다른 오류는 나누지 않고 그대로 멈춤 (추가 비용 없음)
+  let n4 = 0;
+  const r4 = await runCompare(P, plan, ms, { model: 'claude-sonnet-5-5', generate: async () => { n4++; throw new Error('API 오류'); }, onBatch: () => undefined });
+  ok(!r4.completed && r4.message === 'API 오류' && n4 === 1 && r4.retries === 0, '출력 초과가 아닌 오류는 다시 요청하지 않음');
+  // (4) 중단 신호가 오면 나눈 조각을 더 보내지 않음
+  const ac = new AbortController();
+  let n5 = 0;
+  const r5 = await runCompare(P, plan, ms, { model: 'claude-sonnet-5-5', signal: ac.signal, generate: async (q) => { n5++; ac.abort(); throw overflow(q.maxTokens); }, onBatch: () => undefined });
+  ok(!r5.completed && r5.reason === 'stopped' && n5 === 1, '중단하면 분할 재시도도 하지 않음');
+
+  // 주제별·최종: 묶음을 나누지 않고 같은 입력으로 상한만 늘려 다시
+  const PS = normalizeProject({ id: 'PS2', name: '종합 초과', topic: 'AI 미디어 큐레이션', keywords: ['AI'], defaultView: '가'.repeat(4100), triageTopics: ['이미지', '영상'], createdAt: '2026-01-01T00:00:00.000Z' })!;
+  const tri = (topics: string[]) => ({ ai: { tier: '핵심', score: 80, topics, reason: 'r', basis: 'abstract', key: 'k', viewHash: 'v', at: '2026-11-20T00:00:00Z' } });
+  const SABS = (i: string) => `본 연구는 이미지 큐레이션 수업 ${i}의 효과를 분석하였다. 학습자 몰입이 높아졌다.`;
+  const targets = ['s1', 's2', 's3'].map((id, i) => normalizeMaterial({ id, title: `종합 자료 ${id}`, sourceType: 'PDF', createdAt: '2026-11-01T00:00:00.000Z', projectId: 'PS2', abstract: SABS(id), triage: tri([i ? '영상' : '이미지']) })!);
+  const doc0 = newSynthesisDoc(PS, targets, 'claude-sonnet-5-5', 'synO', new Date('2026-11-30T00:00:00Z'));
+  const log: { step: string; max: number; content: string }[] = [];
+  const gen = (rule: (step: string, max: number) => boolean): TriageGenerate => async (q) => {
+    const step = q.content.includes('주제별 분석 결과') ? 'final' : (q.content.match(/주제 묶음 '([^']+)'/) ?? [])[1];
+    log.push({ step, max: q.maxTokens, content: q.content });
+    if (rule(step, q.maxTokens)) throw overflow(q.maxTokens);
+    if (step === 'final') return { data: { claims: [{ section: 'overview', text: '종합 개요', kind: 'inference', basis: 'papers', evidence: [], from: [] }] }, model: 'claude-sonnet-5-5', usage: { inputTokens: 100, outputTokens: 50 } };
+    const id = (q.content.match(/<자료 id="([^"]+)">/) ?? [])[1];
+    return { data: { commonalities: [{ text: `공통 ${id}`, kind: 'supported', basis: 'papers', evidence: [{ materialId: id, quote: '학습자 몰입이 높아졌다.', supports: 'supports' }] }], differences: [], trends: [], gaps: [] }, model: 'claude-sonnet-5-5', usage: { inputTokens: 100, outputTokens: 50 } };
+  };
+  let rev = 0;
+  const saved: SynthesisDoc[] = [];
+  const save = async (d: SynthesisDoc) => { rev++; const s = { ...d, revision: rev }; saved.push(s); return s; };
+  const costOf = (u: { inputTokens: number; outputTokens: number }) => (u.inputTokens + u.outputTokens) / 1_000_000;
+  const s1 = await runSynthesis(PS, targets, doc0, { generate: gen((step, max) => step === '영상' && max < TOPIC_OUT_TOKENS * 2), save, cost: DEFAULT_COST, costOf });
+  const video = log.filter((l) => l.step === '영상');
+  ok(s1.completed && s1.retries === 1 && video.map((l) => l.max).join() === `${TOPIC_OUT_TOKENS},${TOPIC_OUT_TOKENS * 2}`, '주제별: 끊기면 상한을 두 배로 늘려 다시 (1회 추가)');
+  ok(video[0].content === video[1].content && (video[0].content.match(/<자료 id=/g) ?? []).length === 2, '주제 묶음은 나누지 않고 같은 입력 그대로 (묶음 안 비교 범위·품질 유지)');
+  ok(s1.doc.topicResults.find((t) => t.topic === '영상')!.materialIds.length === 2 && s1.doc.status === 'done', '주제 결과는 묶음 전체 기준으로 저장');
+  ok(Math.abs(s1.doc.usage!.inputTokens - (1000 + 3 * 100)) < 1e-9 && s1.doc.usage!.outputTokens === TOPIC_OUT_TOKENS + 3 * 50, '끊긴 요청 사용량도 사용 비용에 합산');
+  // 최종: 서버 상한에서도 끊기면 멈추고 주제별 체크포인트 보존 → 이어서 실행은 최종만
+  log.length = 0; saved.length = 0; rev = 0;
+  const s2 = await runSynthesis(PS, targets, doc0, { generate: gen((step) => step === 'final'), save, cost: DEFAULT_COST, costOf });
+  const finals = log.filter((l) => l.step === 'final').map((l) => l.max);
+  eq(finals, [FINAL_OUT_TOKENS, FINAL_OUT_TOKENS * 2], `최종: ${FINAL_OUT_TOKENS} → ${MAX_OUTPUT_TOKENS}까지 늘려 다시`);
+  ok(!s2.completed && s2.reason === 'error' && /이어서 실행/.test(s2.message!) && s2.retries === 1, '최종이 상한에서도 끊기면 잘라 쓰지 않고 멈춤 · 이어서 실행 안내');
+  const last = saved[saved.length - 1];
+  ok(last.progress.topics.done.length === 2 && !last.progress.final && last.status === 'partial' && last.usage!.inputTokens >= 2000, '주제별 결과·끊긴 요청 사용량은 저장되고 최종 전 상태로 남음');
+  const rp = planSynthesis(PS, targets, s2.doc, DEFAULT_COST);
+  ok(rp.pendingGroups.length === 0 && rp.calls.length === 1 && rp.calls[0].label === '최종 종합', '이어서 실행 계획: 최종 1회만 (주제별 다시 부르지 않음)');
+  log.length = 0;
+  const s3 = await runSynthesis(PS, targets, s2.doc, { generate: gen(() => false), save, cost: DEFAULT_COST, costOf });
+  ok(s3.completed && log.map((l) => l.step).join() === 'final' && s3.doc.status === 'done', '이어서 실행으로 최종만 완료');
+  // 비용 안내: 최악의 경우 추가 비용 어림
+  const calls = [...plan.calls, ...planSynthesis(PS, targets, doc0, DEFAULT_COST).calls];
+  const base = estimate('claude-sonnet-5-5', calls, DEFAULT_COST).maxUsd;
+  ok(overflowReserveUsd('claude-sonnet-5-5', calls, DEFAULT_COST) > base, '출력 초과 시 추가 비용(최대) 어림은 계획 비용보다 큼 (끊긴 요청 + 다시 요청)');
+}

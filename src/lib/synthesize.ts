@@ -20,11 +20,13 @@ import { effectiveTriage, type TriageGenerate } from './triage';
 import { COMPARE_LABEL, effectiveCompare } from './compare';
 import { COMPARE_FIELDS } from '../types';
 import { emptyResult, synthesisCriteria, synthesisState } from './synthesis';
+import { MAX_OUTPUT_TOKENS, isOutputLimit, limitUsage, raisedLimit } from './output-limit';
 
 export const GROUP_MAX = 15;
 export const SYN_INPUT_TOKENS = 24_000;
-export const TOPIC_OUT_TOKENS = 4_000;
-export const FINAL_OUT_TOKENS = 8_000;
+/** 출력 상한 (생각 토큰 포함). 끊기면 잘린 응답은 버리고 상한을 두 배로 늘려(서버 상한까지) 같은 입력으로 다시 요청 */
+export const TOPIC_OUT_TOKENS = 8_000;
+export const FINAL_OUT_TOKENS = 16_000;
 /** 최종 종합 입력 한도 (넘으면 주제별 주장을 줄여 맞추고, 그래도 넘으면 멈춤) */
 export const FINAL_INPUT_TOKENS = 40_000;
 export const UNCLASSIFIED = '미분류';
@@ -281,6 +283,8 @@ export interface SynthesisRun {
   reason?: 'stopped' | 'save_failed' | 'blocked' | 'stale' | 'error';
   message?: string;
   doc: SynthesisDoc;
+  /** 출력 초과로 상한을 늘려 다시 보낸 호출 수 (계획 외 추가 호출) */
+  retries?: number;
 }
 
 const addUsage = (doc: SynthesisDoc, u: Usage | undefined, costOf: (u: Usage) => number): SynthesisDoc =>
@@ -320,37 +324,65 @@ export async function runSynthesis(
     }
   };
 
+  let retries = 0;
+  /** 끊긴 요청의 사용량 — 다음 저장 때 사용량에 합산 (끊긴 요청도 비용 발생) */
+  let wasted: Usage[] = [];
+  const withWasted = (d: SynthesisDoc) => {
+    const out = wasted.reduce((acc, u) => addUsage(acc, u, costOf), d);
+    wasted = [];
+    return out;
+  };
+  /**
+   * 한 단계 호출: 출력이 상한에 걸려 끊기면 잘린 응답은 버리고 같은 입력으로 상한을 두 배로 늘려 다시 요청 (서버 상한까지).
+   * 주제 묶음을 나누지 않는다 — 묶음 안 비교(공통점·차이점)의 범위·품질을 그대로 두기 위해.
+   */
+  const call = async (label: string, req: Parameters<TriageGenerate>[0]): Promise<{ res: Awaited<ReturnType<TriageGenerate>> } | SynthesisRun> => {
+    let maxTokens = req.maxTokens;
+    for (;;) {
+      try {
+        return { res: await o.generate({ ...req, maxTokens }) };
+      } catch (e) {
+        if (o.signal?.aborted || !isOutputLimit(e)) return { completed: false, reason: o.signal?.aborted ? 'stopped' : 'error', message: e instanceof Error ? e.message : String(e), doc, retries };
+        const u = limitUsage(e);
+        if (u) wasted.push(u);
+        const raised = raisedLimit(maxTokens);
+        if (raised === null) {
+          // 끊긴 요청 사용량은 기록해 두고 멈춤 (끝난 단계는 저장돼 있어 이어서 실행 가능)
+          const msg = `${label} 응답이 출력 상한(${MAX_OUTPUT_TOKENS.toLocaleString()}토큰)을 넘어 멈췄습니다. 끝난 단계는 저장되어 있어 ‘이어서 실행’으로 이 단계부터 다시 할 수 있습니다.`;
+          const stop = await persist(withWasted({ ...doc, status: 'partial' }));
+          return stop ?? { completed: false, reason: 'error', message: msg, doc, retries };
+        }
+        maxTokens = raised;
+        retries += 1;
+      }
+    }
+  };
+
   doc = { ...doc, status: 'running', progress: { ...doc.progress, topics: { ...doc.progress.topics, total: plan.groups.length } } };
   for (const g of plan.pendingGroups) {
-    if (o.signal?.aborted) return { completed: false, reason: 'stopped', doc };
-    let res;
-    try {
-      res = await o.generate({ system: SYNTH_SYSTEM, content: topicContent(p, g, ms), schema: TOPIC_SCHEMA as unknown as Record<string, unknown>, maxTokens: TOPIC_OUT_TOKENS, effort: 'medium', model: doc.model, signal: o.signal });
-    } catch (e) {
-      return { completed: false, reason: o.signal?.aborted ? 'stopped' : 'error', message: e instanceof Error ? e.message : String(e), doc };
-    }
+    if (o.signal?.aborted) return { completed: false, reason: 'stopped', doc, retries };
+    const r = await call(`주제 '${g.topic}' 분석`, { system: SYNTH_SYSTEM, content: topicContent(p, g, ms), schema: TOPIC_SCHEMA as unknown as Record<string, unknown>, maxTokens: TOPIC_OUT_TOKENS, effort: 'medium', model: doc.model, signal: o.signal });
+    if (!('res' in r)) return r;
+    const res = r.res;
     const groupAllowed = new Set(g.materialIds.filter((id) => allowed.has(id)));
     const data = (res.data ?? {}) as Record<string, unknown>;
     const result: Partial<SynthesisResult> = {};
     TOPIC_SECTIONS.forEach((s) => (result[s] = verifyClaims(data[s], `t${plan.groups.indexOf(g) + 1}-${s}`, groupAllowed, ms, docs)));
     const next: SynthesisDoc = addUsage(
-      { ...doc, topicResults: [...doc.topicResults.filter((t) => t.topic !== g.topic || t.materialIds.join() !== g.materialIds.join()), { topic: g.topic, materialIds: g.materialIds, result }], progress: { ...doc.progress, topics: { done: [...doc.progress.topics.done, g.key], total: plan.groups.length } }, status: 'partial' },
+      withWasted({ ...doc, topicResults: [...doc.topicResults.filter((t) => t.topic !== g.topic || t.materialIds.join() !== g.materialIds.join()), { topic: g.topic, materialIds: g.materialIds, result }], progress: { ...doc.progress, topics: { done: [...doc.progress.topics.done, g.key], total: plan.groups.length } }, status: 'partial' }),
       res.usage,
       costOf,
     );
     const stop = await persist(next);
-    if (stop) return stop;
+    if (stop) return { ...stop, retries };
   }
   if (!doc.progress.final) {
-    if (o.signal?.aborted) return { completed: false, reason: 'stopped', doc };
+    if (o.signal?.aborted) return { completed: false, reason: 'stopped', doc, retries };
     const fitted = fitFinalContent(p, doc, Math.min(FINAL_INPUT_TOKENS, o.cost.maxInputTokens));
-    if (!fitted) return { completed: false, reason: 'error', message: '최종 종합 입력이 한도를 넘습니다. 분석 대상을 줄이거나 연구 설정의 입력 한도를 확인하세요.', doc };
-    let res;
-    try {
-      res = await o.generate({ system: SYNTH_SYSTEM, content: fitted.content, schema: FINAL_SCHEMA as unknown as Record<string, unknown>, maxTokens: FINAL_OUT_TOKENS, effort: 'medium', model: doc.model, signal: o.signal });
-    } catch (e) {
-      return { completed: false, reason: o.signal?.aborted ? 'stopped' : 'error', message: e instanceof Error ? e.message : String(e), doc };
-    }
+    if (!fitted) return { completed: false, reason: 'error', message: '최종 종합 입력이 한도를 넘습니다. 분석 대상을 줄이거나 연구 설정의 입력 한도를 확인하세요.', doc, retries };
+    const r = await call('최종 종합', { system: SYNTH_SYSTEM, content: fitted.content, schema: FINAL_SCHEMA as unknown as Record<string, unknown>, maxTokens: FINAL_OUT_TOKENS, effort: 'medium', model: doc.model, signal: o.signal });
+    if (!('res' in r)) return r;
+    const res = r.res;
     const inherited = new Map(doc.topicResults.flatMap((t) => TOPIC_SECTIONS.flatMap((s) => (t.result[s] ?? []).map((c) => [c.id, c] as const))));
     const data = finalSections(res.data);
     const result = emptyResult();
@@ -359,10 +391,10 @@ export async function runSynthesis(
       // 근거 없는 연구 공백은 단정하지 않음
       if (s === 'gaps') result[s] = result[s].map((c) => (c.evidence.length || c.from?.length ? c : { ...c, kind: 'insufficient' }));
     }
-    const stop = await persist(addUsage({ ...doc, result, progress: { ...doc.progress, final: true }, status: 'done' }, res.usage, costOf));
-    if (stop) return stop;
+    const stop = await persist(addUsage(withWasted({ ...doc, result, progress: { ...doc.progress, final: true }, status: 'done' }), res.usage, costOf));
+    if (stop) return { ...stop, retries };
   }
-  return { completed: true, doc };
+  return { completed: true, doc, retries };
 }
 
 /** 모든 대상 자료가 정확히 한 묶음에 들어갔는지 (누락·중복 점검) */

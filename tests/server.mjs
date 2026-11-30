@@ -56,6 +56,14 @@ assert.equal(otherResponse.status,200);
 await otherResponse.text();
 assert.equal(lastKey,KEY_B);
 console.log('PASS: each Google account uses its request key; shared server key and owner allowlist are ignored');
+{
+  const cut=createClaudeHandler(env,{...dependencies,makeStream:(input)=>({ on(_e,fn){ fn('{"results":[{"id":"0"'); }, async finalMessage(){ return { model:input.model, stop_reason:'max_tokens', usage:{ input_tokens:900, output_tokens:2000 } }; }, abort(){} })});
+  const t=await (await cut(request('owner',{system:'s',content:'hello',maxTokens:2000}))).text();
+  const last=JSON.parse(t.trim().split('\n').pop());
+  assert.equal(last.type,'error'); assert.equal(last.code,'max_tokens'); assert.deepEqual(last.usage,{inputTokens:900,outputTokens:2000,cacheReadTokens:0,cacheWriteTokens:0});
+  assert.ok(!t.includes('"type":"done"'));
+  console.log('PASS: truncated output is reported as max_tokens with its usage (never as a finished answer)');
+}
 assert.equal(params.model,'claude-haiku-5-5');
 assert.equal(params.tools,undefined);
 const failing=createClaudeHandler(env,{...dependencies,makeStream:()=>({on(){},async finalMessage(){throw {status:500,message:'private-test-secret prompt data'};},abort(){}})});

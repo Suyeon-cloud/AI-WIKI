@@ -4,6 +4,7 @@ import { useStore } from '../store';
 import { authUser } from '../lib/auth';
 import { generate } from '../lib/ai';
 import { estimate, modelLabel, usageCost, usd } from '../lib/ai-cost';
+import { overflowReserveUsd } from '../lib/output-limit';
 import { loadFullText } from '../lib/fulltext-store';
 import type { FullTextDoc } from '../lib/fulltext';
 import { uid } from '../lib/utils';
@@ -28,6 +29,8 @@ interface RunState {
   stage: string;
   message?: string;
   tone?: 'info' | 'error' | 'success';
+  /** 비교 카드 단계에서 멈춤 — 완료된 카드는 저장돼 있어 다시 실행하면 남은 자료만 (이어서 실행 버튼 표시) */
+  compareResume?: boolean;
 }
 
 /**
@@ -112,6 +115,7 @@ export function SynthesisPanel({ project, materials, picked, unsavedView }: { pr
     const c = new AbortController();
     ctrl.current = c;
     const s = await store();
+    let compareRetries = 0;
     try {
       let doc = resume;
       const ids = resume ? resume.materialIds : targets.map((m) => m.id);
@@ -127,10 +131,15 @@ export function SynthesisPanel({ project, materials, picked, unsavedView }: { pr
           blocked: () => blockedRef.current,
           onBatch: (cards, info) => {
             cards.forEach((card, id) => dispatch({ type: 'update', id, patch: { compare: card } }));
-            setRun({ running: true, stage: `비교 카드 ${info.batch}/${info.batches}` });
+            setRun({ running: true, stage: `비교 카드 ${info.batch}/${info.batches}${info.retries ? ` · 출력 초과로 나눠 다시 요청 ${info.retries}회` : ''}` });
           },
         });
-        if (!cr.completed) return finish(cr.reason === 'stopped' ? '중단했습니다. 만든 비교 카드는 저장되어 있습니다.' : cr.message ?? '비교 카드를 만들지 못했습니다.', cr.reason === 'stopped' ? 'info' : 'error');
+        compareRetries = cr.retries;
+        if (!cr.completed) {
+          const extra = cr.retries || cr.wasted.length ? ` 출력 초과로 나눠 다시 요청 ${cr.retries}회${cr.wasted.length ? ` · 끊긴 요청 사용 약 ${usd(cr.wasted.reduce((n, u) => n + usageCost(model, u, cost.prices), 0))}` : ''}.` : '';
+          const tail = ' 완료된 비교 카드는 저장되어 있어 ‘이어서 실행’하면 남은 자료만 다시 만듭니다.';
+          return finish(cr.reason === 'stopped' ? `중단했습니다.${extra}${tail}` : `${cr.message ?? '비교 카드를 만들지 못했습니다.'}${extra}${tail}`, cr.reason === 'stopped' ? 'info' : 'error', true);
+        }
         // 2) 새 종합 (실행할 때마다 새 결과 — 이전 결과를 덮어쓰지 않음)
         await new Promise((r) => setTimeout(r, 0));
         const now = latest.current.filter((m) => ids.includes(m.id));
@@ -142,15 +151,17 @@ export function SynthesisPanel({ project, materials, picked, unsavedView }: { pr
       const tg = latest.current.filter((m) => doc!.materialIds.includes(m.id));
       const res = await runSynthesis(project, tg, doc, { generate: guarded, save: saver(s), docs, signal: c.signal, cost, costOf: (u) => usageCost(doc!.model, u, cost.prices) });
       setView(res.doc);
-      if (res.completed) return finish('종합 분석을 마쳤습니다.', 'success');
-      finish(res.reason === 'stopped' ? '중단했습니다. 끝난 단계는 저장되어 있어 ‘이어서 실행’으로 계속할 수 있습니다.' : res.message ?? '멈췄습니다.', res.reason === 'stopped' ? 'info' : 'error');
+      const retries = compareRetries + (res.retries ?? 0);
+      const extra = retries ? ` (출력 초과로 나누거나 상한을 늘려 다시 요청 ${retries}회 — 끊긴 요청 사용량도 사용 비용에 포함)` : '';
+      if (res.completed) return finish(`종합 분석을 마쳤습니다.${extra}`, 'success');
+      finish(res.reason === 'stopped' ? `중단했습니다. 끝난 단계는 저장되어 있어 ‘이어서 실행’으로 계속할 수 있습니다.${extra}` : `${res.message ?? '멈췄습니다.'}${extra}`, res.reason === 'stopped' ? 'info' : 'error');
     } catch (e) {
       finish(e instanceof SynthesisConflictError ? e.message : `저장하지 못해 멈췄습니다: ${e instanceof Error ? e.message : String(e)}`, 'error');
     } finally {
       ctrl.current = null;
     }
   }
-  const finish = (message: string, tone: RunState['tone']) => setRun({ running: false, stage: '', message, tone });
+  const finish = (message: string, tone: RunState['tone'], compareResume = false) => setRun({ running: false, stage: '', message, tone, ...(compareResume ? { compareResume } : {}) });
 
   async function open(meta: SynthesisMeta) {
     const d = await store().then((s) => s.load(userId, meta)).catch(() => undefined);
@@ -219,9 +230,16 @@ export function SynthesisPanel({ project, materials, picked, unsavedView }: { pr
               <span className="muted small">중단하면 진행 중인 단계 하나까지만 하고 멈춥니다. 이미 보낸 요청은 비용이 발생할 수 있습니다.</span>
             </>
           ) : (
-            <button className="btn btn-primary" disabled={!!blocked || !targets.length} onClick={() => void prepare()}>
-              종합 분석 실행 ({targets.length}편)
-            </button>
+            <>
+              {run.compareResume && (
+                <button className="btn btn-primary" disabled={!!blocked || !targets.length} onClick={() => void prepare()}>
+                  이어서 실행 (완료된 비교 카드 재사용)
+                </button>
+              )}
+              <button className={`btn ${run.compareResume ? '' : 'btn-primary'}`} disabled={!!blocked || !targets.length} onClick={() => void prepare()}>
+                종합 분석 실행 ({targets.length}편)
+              </button>
+            </>
           )}
         </div>
         {run.message && <p className={run.tone === 'error' ? 'warn-note small' : 'notice'}>{run.message}</p>}
@@ -323,6 +341,7 @@ export function SynthesisPanel({ project, materials, picked, unsavedView }: { pr
             `비교 카드: AI ${plan.batches.flat().length}건 (${plan.batches.length}회) · 재사용 ${plan.reused.length}건 · AI 없이 ${plan.local.size}건 (기존 분석·연구자 수정·정보 부족)`,
             `주제별 분석 ${sPlan.pendingGroups.length}회 (${groups.map((g) => `${g.topic} ${g.materialIds.length}`).join(' · ')}) + 최종 종합 1회`,
             '주제별 비용은 지금의 비교 카드로 어림한 값입니다. 최종 종합 입력이 한도를 넘으면 주제별 주장 수를 줄여 보내고, 그래도 넘으면 멈춥니다.',
+            `출력이 상한에 걸려 끊기면 잘린 응답은 쓰지 않고 비교 카드는 그 묶음만 반으로 나눠, 주제별·최종은 출력 상한을 늘려 다시 요청합니다. 끊긴 요청도 비용이 들며, 모든 호출이 한 번씩 끊기는 최악의 경우 추가 비용은 최대 약 ${usd(overflowReserveUsd(model, allCalls, cost))}입니다.`,
             '단계마다 저장하므로 중단해도 끝난 단계는 남고 ‘이어서 실행’으로 계속할 수 있습니다. 이미 보낸 요청은 비용이 발생할 수 있습니다.',
           ]}
           blocked={blocked ?? undefined}
@@ -340,6 +359,7 @@ export function SynthesisPanel({ project, materials, picked, unsavedView }: { pr
             `남은 호출 ${rPlan.calls.length}회: ${rPlan.calls.map((c) => c.label).join(' · ') || '없음'}`,
             `끝난 단계는 다시 부르지 않습니다: 주제별 ${rDoc.progress.topics.done.length}/${rPlan.groups.length}${rDoc.progress.final ? ' · 최종 완료' : ''} (비교 카드는 이어서 실행에서 만들지 않음)`,
             `모델 ${modelLabel(rDoc.model)} (처음 실행한 모델 그대로) · 지금까지 사용 ${usd(rDoc.usage?.costUsd ?? 0)}`,
+            `출력이 끊기면 상한을 늘려 다시 요청합니다 (끊긴 요청도 비용 발생, 최악의 경우 추가 최대 약 ${usd(overflowReserveUsd(rDoc.model, rPlan.calls, cost))}).`,
             '이미 보낸 요청은 비용이 발생할 수 있습니다.',
           ]}
           blocked={rPlan.blocked ?? (rPlan.calls.length ? undefined : '남은 단계가 없습니다.')}
