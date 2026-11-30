@@ -21,9 +21,60 @@ export interface AcquirePlan extends PdfPlan {
 const titleSettled = (s?: PdfSource) =>
   !!s && s.lookup === 'title' && (['not_found', 'restricted', 'mismatch'].includes(s.status) || (!!s.searchResult && s.searchResult !== 'clear'));
 
+/**
+ * 지금 원문이 연구자가 직접 등록한 PDF인지.
+ * 새 기록은 fulltext.origin으로, 이전 기록(origin 없음)은 공개 원문 확보 기록(pdfSource 'saved')이 없으면 직접 등록으로 본다.
+ */
+export const isManualFulltext = (m: Material): boolean => !!m.fulltext && (m.fulltext.origin === 'manual' || (m.fulltext.origin !== 'oa' && m.pdfSource?.status !== 'saved'));
+
+/** 지금 원문 PDF의 Drive 상태 — 직접 등록은 fulltext.drive, 공개 원문은 pdfSource (서로 섞지 않음) */
+export function pdfDriveState(m: Material): { manual: boolean; fileId?: string; message?: string } | null {
+  if (isManualFulltext(m)) return { manual: true, fileId: m.fulltext!.drive?.fileId, message: m.fulltext!.drive?.message };
+  if (m.pdfSource?.status === 'saved') return { manual: false, fileId: m.pdfSource.driveFileId, message: m.pdfSource.driveMessage };
+  return null;
+}
+/** 원문은 있는데 Drive에 아직 없는 자료 */
+export const needsDrive = (m: Material): boolean => {
+  const s = pdfDriveState(m);
+  return !!s && !s.fileId;
+};
+
+export const MANUAL_NO_LOCAL = '이 기기에 원본 PDF가 없습니다 — PDF를 등록한 기기·브라우저에서 업로드하거나, 같은 PDF를 다시 선택해 등록하세요.';
+/**
+ * 직접 등록한 원문 PDF를 Drive에 올린다 (원문 등록·추출은 다시 하지 않음).
+ * - 이 기기에 보관한 원본 PDF만 쓴다. 없으면 안내만 남기고 건너뜀
+ * - 원본 해시가 기록과 다르면(다른 PDF로 바뀜) 올리지 않음. 이전 기록(해시 없음)은 파일 이름이 같을 때만
+ * - 같은 자료 ID·같은 해시 파일이 Drive에 있으면 그 파일을 쓰고, 없으면 새 파일로만 올린다 (덮어쓰기 없음)
+ * 돌려주는 값: fulltext에 덧붙일 기록 (출처·해시·Drive). 업로드 여부는 uploaded
+ */
+export async function manualDriveUpload(
+  m: Material,
+  pdf: Blob | undefined,
+  o: { sha256: (b: Blob) => Promise<string>; drive?: (m: Material, pdf: Blob, sha256: string) => Promise<string>; now?: () => Date },
+): Promise<{ fulltext: FullTextInfo; uploaded: boolean; skipped?: string }> {
+  const ft = m.fulltext!;
+  const now = (o.now ?? (() => new Date()))().toISOString();
+  const keep = (message: string) => ({ fulltext: { ...ft, origin: 'manual' as const, drive: { ...ft.drive, message } }, uploaded: false, skipped: message });
+  if (!pdf) return keep(MANUAL_NO_LOCAL);
+  const sha = await o.sha256(pdf);
+  if (ft.pdfSha256 && ft.pdfSha256 !== sha) return keep('이 기기에 보관한 PDF가 등록된 원문과 다른 파일입니다 — 올리지 않았습니다. 원문을 다시 등록하세요.');
+  const name = (pdf as Blob & { name?: string }).name;
+  if (!ft.pdfSha256 && name && ft.fileName && name !== ft.fileName) return keep('이 기기에 보관한 PDF의 파일 이름이 등록된 원문과 달라 올리지 않았습니다. 원문을 다시 등록하세요.');
+  const base = { ...ft, origin: 'manual' as const, pdfSha256: sha };
+  if (!o.drive) return { fulltext: { ...base, drive: { ...ft.drive, message: 'Google Drive 미연결 — 연결 후 \'Drive 업로드만 다시\'로 올릴 수 있습니다.' } }, uploaded: false, skipped: 'Drive 미연결' };
+  try {
+    const fileId = await o.drive(m, pdf, sha);
+    return { fulltext: { ...base, drive: { fileId, at: now } }, uploaded: true };
+  } catch (e) {
+    const message = `Drive 업로드 실패: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)} — 원문 등록은 그대로이며 나중에 다시 시도할 수 있습니다.`;
+    return { fulltext: { ...base, drive: { message } }, uploaded: false, skipped: message };
+  }
+}
+
 export function planAcquire(ms: Material[], o: { driveOn: boolean; retryChecked?: boolean }): AcquirePlan {
   const base = planPdfFetch(ms, { retryChecked: o.retryChecked });
-  const driveRetry = o.driveOn ? ms.filter((m) => m.fulltext && m.pdfSource?.status === 'saved' && !m.pdfSource.driveFileId).map((m) => m.id) : [];
+  // 공개 원문으로 확보한 자료 + 직접 등록한 원문 (원문이 있고 Drive 기록이 없는 것)
+  const driveRetry = o.driveOn ? ms.filter((m) => m.fulltext && needsDrive(m)).map((m) => m.id) : [];
   const byId = new Map(ms.map((m) => [m.id, m]));
   const titleTodo = base.noDoi
     .map((id) => byId.get(id)!)
@@ -68,14 +119,14 @@ export function acquireSummary(ms: Material[]): AcquireSummary {
     auto: count('자동 탐색 가능'),
     manual: count('직접 등록 필요'),
     errors: count('오류'),
-    driveMissing: ms.filter((m) => m.pdfSource?.status === 'saved' && !m.pdfSource.driveFileId).length,
+    driveMissing: ms.filter(needsDrive).length,
     rate: ms.length ? secured / ms.length : 0,
   };
 }
 
 export function filterAcquire(ms: Material[], f: AcquireFilter): Material[] {
   if (f === '전체') return ms;
-  if (f === 'Drive 미업로드') return ms.filter((m) => m.pdfSource?.status === 'saved' && !m.pdfSource.driveFileId);
+  if (f === 'Drive 미업로드') return ms.filter(needsDrive);
   const plan = planPdfFetch(ms);
   return ms.filter((m) => acquireState(m, plan) === f);
 }
@@ -92,6 +143,8 @@ export interface AcquireDeps {
   loadLocal: (id: string) => Promise<Blob | undefined>;
   /** Drive 업로드 (중복이면 기존 파일 id). 미연결이면 undefined */
   drive?: (m: Material, pdf: Blob, sha256: string) => Promise<string>;
+  /** 직접 등록 PDF용 Drive 업로드 (같은 자료 ID·같은 해시일 때만 기존 파일 재사용). 미연결이면 undefined */
+  manualDrive?: (m: Material, pdf: Blob, sha256: string) => Promise<string>;
   /** 제목 검색 (/api/oa-search). 없으면 DOI 없는 자료는 건너뜀 */
   search?: (q: { title: string; year?: number }) => Promise<SearchResponse>;
   /** 제목 검색으로 고른 대상(DOI 또는 OpenAlex ID)을 받아 검증 (oa-pdf checkOaPdfs) */
@@ -141,7 +194,7 @@ async function settle(id: string, pdf: Blob, deps: AcquireDeps & Ctx, run: Acqui
     try {
       const info = await deps.extract(m, pdf);
       await deps.saveLocal(id, pdf).catch(() => undefined);
-      deps.update(id, { fulltext: info, pdfSource: withPdfSource(m, { status: 'saved', extractOk: true, extractMessage: undefined, savedAt: now().toISOString() }, now()) });
+      deps.update(id, { fulltext: { ...info, origin: 'oa' }, pdfSource: withPdfSource(m, { status: 'saved', extractOk: true, extractMessage: undefined, savedAt: now().toISOString() }, now()) });
       run.saved++;
     } catch (e) {
       deps.update(id, { pdfSource: withPdfSource(m, { status: 'found', extractOk: false, extractMessage: `본문 추출 실패: ${msg(e)}` }, now()) });
@@ -189,6 +242,17 @@ export async function runAcquire(plan: AcquirePlan, deps: AcquireDeps): Promise<
   for (const id of plan.driveRetry) {
     if (stop()) return run;
     const m = get(id);
+    // 직접 등록한 원문: 이 기기의 원본 PDF로만 올리고, 기록은 fulltext에 (공개 원문 기록 pdfSource는 건드리지 않음)
+    if (m && isManualFulltext(m)) {
+      if (!m.fulltext!.drive?.fileId && deps.sha256) {
+        const r = await manualDriveUpload(m, await deps.loadLocal(id).catch(() => undefined), { sha256: deps.sha256, drive: deps.manualDrive, now });
+        update(id, { fulltext: r.fulltext });
+        if (r.uploaded) run.uploaded++;
+        else if (r.skipped && deps.manualDrive) run.failed++;
+      }
+      deps.onProgress?.(++done, total);
+      continue;
+    }
     let pdf = m ? await deps.loadLocal(id) : undefined;
     // 이 기기에 PDF가 없으면(다른 기기에서 확보한 경우) 같은 공개 원문을 다시 받아, 기록된 해시와 같을 때만 올린다
     if (m && !pdf && deps.refetch && deps.sha256 && m.pdfSource?.sha256 && (m.pdfSource.doi || m.pdfSource.openalexId)) {
@@ -290,7 +354,7 @@ export function driveUploader(o: {
   folder: () => Promise<string>;
   find: (parent: string, materialId: string, sha256: string) => Promise<string | null>;
   create: (name: string, pdf: Blob, parent: string, props: { aiwikiMaterialId: string; aiwikiSha256: string }) => Promise<{ id: string }>;
-  name: (m: Material) => string;
+  name: (m: Material, sha256: string) => string;
 }): (m: Material, pdf: Blob, sha256: string) => Promise<string> {
   let folder: Promise<string> | null = null;
   return async (m, pdf, sha) => {
@@ -300,6 +364,6 @@ export function driveUploader(o: {
     const validSha = /^[0-9a-f]{64}$/.test(sha) ? sha : '';
     const existing = await o.find(parent, m.id, validSha);
     if (existing) return existing;
-    return (await o.create(o.name(m), pdf, parent, { aiwikiMaterialId: m.id, aiwikiSha256: validSha })).id;
+    return (await o.create(o.name(m, validSha), pdf, parent, { aiwikiMaterialId: m.id, aiwikiSha256: validSha })).id;
   };
 }

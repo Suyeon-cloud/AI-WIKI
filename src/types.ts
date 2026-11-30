@@ -68,6 +68,12 @@ export interface FullTextInfo {
   cloud: boolean;
   extractorVersion?: number; // 2부터 한글 CMap 적용 (낮거나 없으면 다시 추출 권장)
   quality?: { level: 'good' | 'low'; reasons: string[] }; // 추출 품질 점검 결과
+  /** 원본 PDF를 어떻게 얻었는지: 'manual' 연구자 직접 등록 · 'oa' 공개 원문 자동 확보 (없으면 이전 기록 — pdfSource로 판단) */
+  origin?: 'manual' | 'oa';
+  /** 직접 등록한 원본 PDF 파일의 SHA-256 (Drive 중복 확인·원본 교체 확인용) */
+  pdfSha256?: string;
+  /** 직접 등록한 원본 PDF의 Drive 업로드 기록 (공개 원문 확보 기록 pdfSource와 따로) */
+  drive?: { fileId?: string; at?: string; message?: string };
 }
 
 export interface TranscriptSummary {

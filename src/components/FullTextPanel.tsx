@@ -1,6 +1,9 @@
 import { useRef, useState } from 'react';
-import type { Material } from '../types';
+import type { FullTextInfo, Material } from '../types';
 import { useStore } from '../store';
+import { manualDriveUpload, pdfDriveState } from '../lib/pdf-acquire';
+import { manualDriveUploader, sha256 } from '../lib/pdf-drive';
+import { useConnections } from './Sidebar';
 import { authUser } from '../lib/auth';
 import { readPdf } from '../lib/pdf';
 import { EXTRACTOR_VERSION, buildFullText, fullTextMeta } from '../lib/fulltext';
@@ -27,7 +30,8 @@ export function fullTextWarnings(m: Material): string[] {
  * 원문은 자료 JSON이 아니라 원문 보관소(IndexedDB, 가능하면 Storage)에 저장하고, 다시 추출할 수 있도록 PDF도 이 기기에 보관한다.
  */
 export function FullTextPanel({ m }: { m: Material }) {
-  const { dispatch, toast } = useStore();
+  const { state, dispatch, toast } = useStore();
+  const conn = useConnections();
   const [busy, setBusy] = useState<string | null>(null);
   const input = useRef<HTMLInputElement>(null);
   const ft = m.fulltext;
@@ -47,10 +51,27 @@ export function FullTextPanel({ m }: { m: Material }) {
       setBusy('원문을 저장하는 중…');
       const r = await saveFullText(userId, doc);
       if (keepPdf) await savePdf(userId, m.id, file);
-      dispatch({ type: 'update', id: m.id, patch: { fulltext: fullTextMeta(doc, r.cloud) } });
+      // 원본 PDF 출처·해시: 같은 PDF로 다시 추출하면 출처·Drive 기록을 그대로, 새 PDF를 등록하면 직접 등록 기록을 새로
+      // (원본을 바꾸면 Drive 기록도 새로 시작 — 옛 Drive 파일을 새 원문의 것으로 잘못 가리키지 않게)
+      const pdfSha = await sha256(file);
+      const prev = m.fulltext;
+      const samePdf = !keepPdf && !!prev && (!prev.pdfSha256 || prev.pdfSha256 === pdfSha);
+      const meta: FullTextInfo = {
+        ...fullTextMeta(doc, r.cloud),
+        ...(samePdf ? { ...(prev!.origin ? { origin: prev!.origin } : {}), pdfSha256: pdfSha, ...(prev!.drive ? { drive: prev!.drive } : {}) } : { origin: 'manual' as const, pdfSha256: pdfSha }),
+      };
+      dispatch({ type: 'update', id: m.id, patch: { fulltext: meta } });
       const cut = pdf.numPages > MAX_PAGES ? ` (앞 ${MAX_PAGES}쪽만 추출)` : '';
       const low = doc.quality?.level === 'low' ? ` 추출 품질이 낮습니다: ${doc.quality.reasons.join(', ')}` : '';
       toast(`원문을 추출했습니다: ${doc.sections.length}개 절${cut}.${r.cloud ? '' : ` ${r.cloudError}`}${low}`, low ? 'error' : r.cloud ? 'success' : 'info');
+      // 새로 직접 등록한 PDF: Drive가 연결돼 있으면 바로 올림 (실패·미연결이어도 원문 등록은 완료 — 나중에 'Drive 업로드만 다시')
+      if (keepPdf) {
+        const project = state.projects.find((p) => p.id === m.projectId) ?? state.projects.find((p) => p.id === state.currentProjectId);
+        if (conn.drive && project) setBusy('Google Drive에 원본 PDF를 올리는 중…');
+        const up = await manualDriveUpload({ ...m, fulltext: meta }, file, { sha256, drive: conn.drive && project ? manualDriveUploader(project) : undefined });
+        dispatch({ type: 'update', id: m.id, patch: { fulltext: up.fulltext } });
+        if (conn.drive) toast(up.uploaded ? 'Google Drive 프로젝트 자료 폴더에 원본 PDF를 올렸습니다.' : up.skipped ?? 'Drive에 올리지 못했습니다.', up.uploaded ? 'success' : 'error');
+      }
     } catch (e) {
       toast(`원문을 추출하지 못했습니다: ${e instanceof Error ? e.message : String(e)}`, 'error');
     } finally {
@@ -82,10 +103,12 @@ export function FullTextPanel({ m }: { m: Material }) {
   async function remove() {
     const userId = authUser()?.id;
     if (!userId || !ft) return;
-    if (!window.confirm('등록한 원문을 이 기기와 클라우드 원문 보관소에서 지웁니다. 자료와 분석 결과·연구 기록은 그대로 둡니다. 계속할까요?')) return;
+    const onDrive = !!pdfDriveState(m)?.fileId;
+    if (!window.confirm(`등록한 원문을 이 기기와 클라우드 원문 보관소에서 지웁니다. 자료와 분석 결과·연구 기록은 그대로 둡니다.${onDrive ? '\nGoogle Drive에 올린 PDF 파일은 지우지 않습니다 (Drive에서 직접 관리).' : ''} 계속할까요?`)) return;
     await deleteFullText(userId, m.id);
+    // 원문 기록과 함께 그 원문의 Drive 기록도 사라짐 (직접 등록 PDF 기록은 원문 정보에 들어 있음)
     dispatch({ type: 'update', id: m.id, patch: { fulltext: undefined } });
-    toast('원문을 지웠습니다.', 'info');
+    toast(onDrive ? '원문을 지웠습니다. Drive의 PDF 파일은 그대로 있습니다.' : '원문을 지웠습니다.', 'info');
   }
 
   return (
@@ -94,6 +117,11 @@ export function FullTextPanel({ m }: { m: Material }) {
         <p className="small">
           {ft.fileName} · {ft.pages}쪽 · {ft.chars.toLocaleString()}자 · {ft.sections}개 절 · {formatDate(ft.savedAt)} 추출 ·{' '}
           {ft.cloud ? '클라우드에 보관' : <span className="warn-tag">이 기기에만 보관</span>}
+          {(() => {
+            const d = pdfDriveState(m);
+            if (!d) return null;
+            return <> · {d.fileId ? <span className="ok-tag">원본 PDF Drive 저장됨</span> : <span className="warn-tag" title={d.message}>원본 PDF Drive 미업로드</span>}{!d.fileId && d.message ? <span className="muted"> ({d.message})</span> : null}</>;
+          })()}
           <br />
           <span className="muted">원문 기반 분석 시 이 원문 전체가 아니라 관련 장·절 최대 24,000자만 AI에 전송합니다.</span>
         </p>

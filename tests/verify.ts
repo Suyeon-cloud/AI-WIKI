@@ -23,7 +23,7 @@ import type { TriageAi } from '../src/types';
 import { addedSincePicks, picksPatch, restorePicks } from '../src/lib/analysis-picks';
 import { materialDoi, normPdfSource, planPdfFetch, withPdfSource } from '../src/lib/pdf-source';
 import { checkOaPdfs, manualLinks, pdfDois, requestOaPdf, verifyPdfIdentity, type OaResponse } from '../src/lib/oa-pdf';
-import { acquireState, acquireSummary, driveUploader, filterAcquire, planAcquire, runAcquire, type AcquireDeps } from '../src/lib/pdf-acquire';
+import { acquireState, acquireSummary, driveUploader, filterAcquire, planAcquire, runAcquire, type AcquireDeps, isManualFulltext, pdfDriveState, needsDrive, manualDriveUpload, MANUAL_NO_LOCAL } from '../src/lib/pdf-acquire';
 import { matchCandidates, requestOaSearch, titleSimilarity, type SearchResponse } from '../src/lib/oa-search';
 import { PDF_STATUS_LABEL } from '../src/lib/pdf-source';
 import { applySaveRecord, changedProjects, eventLabel, formatSave, MAX_EVENTS, parseSave, recordSaves, type SaveChange } from '../src/lib/project-history';
@@ -1827,6 +1827,7 @@ async function fulltextTests() {
   const S = (id: string) => store.get(id)!;
   ok(run1.completed && asked.filter((d) => d === '10.1000/alpha').length === 1, '같은 DOI는 한 번만 요청');
   ok(S('A').fulltext?.hash === 'h-A' && S('A').pdfSource!.status === 'saved' && S('A').pdfSource!.extractOk && S('A').pdfSource!.driveOk && !!S('A').pdfSource!.driveFileId, '검증된 PDF → 원문 등록 + Drive 업로드 (단계별 성공 기록)');
+  ok(S('A').fulltext?.origin === 'oa' && !S('A').fulltext?.drive, '공개 원문으로 등록한 원문은 출처 oa (Drive 기록은 확보 기록 pdfSource에만)');
   ok(S('A2').fulltext?.hash === 'h-A2' && S('A2').pdfSource!.driveFileId === S('A').pdfSource!.driveFileId && driveFiles.length === 1 + 0 + (driveFiles.some((f) => f.mid === 'E') ? 1 : 0), '같은 DOI 사본: 자료별 원문 등록, Drive는 같은 해시 파일 재사용 (중복 업로드 없음)');
   ok(S('R').pdfSource!.status === 'restricted' && !S('R').fulltext, '접근 제한은 등록하지 않음');
   ok(S('M').fulltext?.hash === 'old' && !S('M').pdfSource, '기존 원문 보존 (손대지 않음)');
@@ -1847,13 +1848,13 @@ async function fulltextTests() {
   const filesBefore = driveFiles.length;
   asked.length = 0;
   const p2 = planAcquire([...store.values()], { driveOn: true });
-  eq([p2.todo.map((t) => t.id), p2.driveRetry], [['E'], ['F']], '재시도 계획: 추출 실패 자료만 다시 받고, Drive 실패는 업로드만');
+  eq([p2.todo.map((t) => t.id), p2.driveRetry], [['E'], ['M', 'F']], '재시도 계획: 추출 실패 자료만 다시 받고, Drive 실패는 업로드만 (직접 등록 원문 M도 업로드 대상)');
   const run2 = await runAcquire(p2, deps());
   ok(run2.completed && asked.join() === '10.1000/extract', '성공한 자료는 다시 요청하지 않음');
   ok(S('E').fulltext?.hash === 'h-E' && S('E').pdfSource!.status === 'saved' && S('E').pdfSource!.extractOk, '추출 재시도 성공');
   ok(S('E').pdfSource!.driveFileId === driveFiles.find((f) => f.mid === 'E')!.id, 'Drive에 이미 올린 파일은 다시 올리지 않음');
   ok(S('F').pdfSource!.driveOk && S('F').fulltext?.hash === 'h-F' && driveFiles.length === filesBefore + 1, 'Drive 업로드만 재시도 (이 기기의 PDF 사용, 원문 다시 받지 않음)');
-  ok(planAcquire([...store.values()], { driveOn: true }).todo.length === 0 && planAcquire([...store.values()], { driveOn: true }).driveRetry.length === 0, '모두 끝나면 다시 할 일 없음');
+  ok(planAcquire([...store.values()], { driveOn: true }).todo.length === 0 && planAcquire([...store.values()], { driveOn: true }).driveRetry.join() === 'M' && S('M').fulltext?.hash === 'old' && !S('M').pdfSource, '모두 끝나면 다시 할 일 없음 (이 기기에 원본이 없는 직접 등록 M만 대기 · 원문 그대로)');
   // 저장·복원
   const back = [...store.values()].map((m) => normalizeMaterial(JSON.parse(JSON.stringify(m)))!);
   ok(back.every((m) => JSON.stringify(m.pdfSource) === JSON.stringify(store.get(m.id)!.pdfSource)), '확보 기록 저장·복원 (단계별 결과 포함)');
@@ -2733,6 +2734,120 @@ async function hwpxFigureTests() {
   }
 }
 
+/* ───────── 17-27. 직접 등록 PDF의 Drive 업로드 ───────── */
+async function manualPdfDriveTests() {
+  section('17-27. 직접 등록 PDF → Drive: 기존 원문 일괄 업로드 · 출처 구분 · 해시 중복 방지 · 원본 교체·없음 · 미연결·실패 재시도');
+  const ftOf = (extra: Record<string, unknown> = {}) => ({ hash: 'txt', fileName: 'paper.pdf', pages: 5, chars: 4000, sections: 3, savedAt: '2026-11-20T00:00:00.000Z', cloud: true, ...extra });
+  const mk = (id: string, extra: Record<string, unknown> = {}) => normalizeMaterial({ id, title: `직접 등록 ${id}`, sourceType: 'PDF', createdAt: '2026-11-01T00:00:00.000Z', projectId: 'PM', ...extra })!;
+  const hex = async (b: Blob) => [...(await b.text())].map((c) => c.charCodeAt(0).toString(16).padStart(2, '0')).join('').padEnd(64, '0').slice(0, 64);
+  const file = (body: string, name: string) => new File([body], name, { type: 'application/pdf' });
+  const shaOf = (body: string) => [...body].map((c) => c.charCodeAt(0).toString(16).padStart(2, '0')).join('').padEnd(64, '0').slice(0, 64);
+
+  // 저장 형식: 새 항목 보존 · 잘못된 값 제거 · 이전 기록은 그대로
+  const norm = normalizeMaterial(JSON.parse(JSON.stringify(mk('X', { fulltext: ftOf({ origin: 'manual', pdfSha256: shaOf('%PDF a'), drive: { fileId: 'drive-file-xyz-123', at: '2026-11-30T00:00:00.000Z', message: '' } }) }))))!;
+  ok(norm.fulltext!.origin === 'manual' && norm.fulltext!.pdfSha256 === shaOf('%PDF a') && norm.fulltext!.drive?.fileId === 'drive-file-xyz-123', '원문 기록: 출처·PDF 해시·Drive 기록 저장·복원');
+  const bad = normalizeMaterial({ ...mk('Y'), fulltext: ftOf({ origin: 'web', pdfSha256: 'zz', drive: { fileId: '../x' } }) })!;
+  const legacy = normalizeMaterial({ ...mk('Z'), fulltext: ftOf() })!;
+  ok(!bad.fulltext!.origin && !bad.fulltext!.pdfSha256 && !bad.fulltext!.drive && JSON.stringify(Object.keys(legacy.fulltext!)) === JSON.stringify(['hash', 'fileName', 'pages', 'chars', 'sections', 'savedAt', 'cloud']), '잘못된 값 제거 · 이전 원문 기록은 새 항목 없이 그대로');
+
+  // 출처 구분
+  const oaSaved = { status: 'saved', provider: 'openalex', doi: '10.1000/oa', driveFileId: 'oa-drive-file-01', driveOk: true, checkedAt: '2026-11-20T00:00:00.000Z' };
+  const L1 = mk('L1', { fulltext: ftOf({ fileName: 'l1.pdf' }) }); // 이전 직접 등록 (출처 표시 없음, 확보 기록 없음)
+  const OA = mk('OA', { fulltext: ftOf({ origin: 'oa' }), pdfSource: oaSaved });
+  const OAold = mk('OAold', { fulltext: ftOf(), pdfSource: oaSaved }); // 이전 공개 원문 확보 (출처 표시 없음)
+  const OAx = mk('OAx', { fulltext: ftOf({ origin: 'manual', fileName: 'mine.pdf', pdfSha256: shaOf('%PDF mine') }), pdfSource: oaSaved }); // 공개 원문 자료에 연구자가 다른 PDF를 직접 등록
+  ok(isManualFulltext(L1) && !isManualFulltext(OA) && !isManualFulltext(OAold) && isManualFulltext(OAx), '출처 구분: 이전 직접 등록·새 직접 등록은 직접, 공개 원문 확보는 공개 원문');
+  ok(pdfDriveState(OAx)!.manual && !pdfDriveState(OAx)!.fileId && pdfDriveState(OA)!.fileId === 'oa-drive-file-01', '공개 원문 자료를 직접 등록 PDF로 바꾸면 옛 공개 원문 Drive 파일을 가리키지 않음');
+
+  // 가짜 Drive: 공개 원문(자료 ID 또는 해시) · 직접 등록(자료 ID '그리고' 해시)
+  const files: { id: string; mid: string; sha: string; name: string }[] = [{ id: 'drive-old-version', mid: 'R1', sha: shaOf('%PDF old'), name: 'old' }];
+  let failNext = false;
+  const manual = driveUploader({
+    folder: async () => 'folder-PM',
+    find: async (_p, mid, sha) => files.find((f) => f.mid === mid && f.sha === sha)?.id ?? null,
+    create: async (name, _b, _p, props) => {
+      if (failNext) { failNext = false; throw new Error('Drive 500'); }
+      const f = { id: `drive-manual-${files.length}`, mid: props.aiwikiMaterialId, sha: props.aiwikiSha256, name };
+      files.push(f);
+      return f;
+    },
+    name: (m, sha) => `${m.title} [${m.id}] ${sha.slice(0, 8)}.pdf`,
+  });
+
+  const local = new Map<string, Blob>([
+    ['L1', file('%PDF l1', 'l1.pdf')],
+    ['L3', file('%PDF l3', 'renamed.pdf')],
+    ['N1', file('%PDF n1', 'n1.pdf')],
+    ['N3', file('%PDF other', 'n3.pdf')],
+    ['R1', file('%PDF new', 'r1.pdf')],
+    ['OAx', file('%PDF mine', 'mine.pdf')],
+    ['F1', file('%PDF f1', 'f1.pdf')],
+  ]);
+  const store = new Map<string, Material>([
+    ['L1', L1],
+    ['L2', mk('L2', { fulltext: ftOf({ fileName: 'l2.pdf' }) })], // 이 기기에 원본 없음
+    ['L3', mk('L3', { fulltext: ftOf({ fileName: 'l3.pdf' }) })], // 이 기기 PDF 이름이 다름 (다른 파일일 수 있음)
+    ['N1', mk('N1', { fulltext: ftOf({ origin: 'manual', fileName: 'n1.pdf', pdfSha256: shaOf('%PDF n1') }) })],
+    ['N3', mk('N3', { fulltext: ftOf({ origin: 'manual', fileName: 'n3.pdf', pdfSha256: shaOf('%PDF n3') }) })], // 기록과 다른 PDF가 이 기기에
+    ['R1', mk('R1', { fulltext: ftOf({ origin: 'manual', fileName: 'r1.pdf', pdfSha256: shaOf('%PDF new') }) })], // 원본 교체 (옛 파일 drive-old-version은 Drive에 남아 있음)
+    ['OA', OA],
+    ['OAx', OAx],
+    ['F1', mk('F1', { fulltext: ftOf({ origin: 'manual', fileName: 'f1.pdf', pdfSha256: shaOf('%PDF f1') }) })],
+  ]);
+  const before = JSON.stringify([...store.values()].map((m) => [m.id, m.fulltext!.hash, m.fulltext!.pages, m.pdfSource ?? null]));
+  const deps = (o: { drive?: boolean } = {}): AcquireDeps => ({
+    get: (id) => store.get(id),
+    update: (id, patch) => store.set(id, normalizeMaterial(JSON.parse(JSON.stringify({ ...store.get(id)!, ...patch })))!),
+    check: async () => { throw new Error('공개 원문 탐색은 부르지 않아야 함'); },
+    extract: async () => { throw new Error('다시 추출하지 않아야 함'); },
+    saveLocal: async () => undefined,
+    loadLocal: async (id) => local.get(id),
+    sha256: hex,
+    ...(o.drive === false ? {} : { manualDrive: manual }),
+    now: () => new Date('2026-11-30T09:00:00.000Z'),
+  });
+  const S = (id: string) => store.get(id)!;
+
+  // Drive 미연결: 원문 그대로, 안내만 (재시도 대상 아님)
+  const off = planAcquire([...store.values()], { driveOn: false });
+  ok(off.driveRetry.length === 0 && filterAcquire([...store.values()], 'Drive 미업로드').map((m) => m.id).join() === 'L1,L2,L3,N1,N3,R1,OAx,F1' && acquireSummary([...store.values()]).driveMissing === 8, 'Drive 미업로드 목록에 직접 등록 원문 포함 (공개 원문 OA는 이미 저장됨)');
+  const plan = planAcquire([...store.values()], { driveOn: true });
+  ok(plan.driveRetry.join() === 'L1,L2,L3,N1,N3,R1,OAx,F1' && plan.todo.length === 0, '일괄 업로드 대상: 원문은 있고 Drive 기록이 없는 직접 등록 자료 (다시 등록·추출하지 않음)');
+  failNext = false;
+  // F1은 업로드 실패 → 다음에 재시도
+  const failing = new Set(['F1']);
+  const r1 = await runAcquire(plan, { ...deps(), manualDrive: async (m, pdf, sha) => { if (failing.has(m.id)) { failing.delete(m.id); throw new Error('Drive 500'); } return manual(m, pdf, sha); } });
+  ok(r1.completed && r1.uploaded === 4 && r1.saved === 0, `업로드 ${r1.uploaded}건 (L1·N1·R1·OAx) · 원문 다시 등록 0건`);
+  ok(S('L1').fulltext!.origin === 'manual' && S('L1').fulltext!.pdfSha256 === shaOf('%PDF l1') && !!S('L1').fulltext!.drive?.fileId && !S('L1').pdfSource, '이전 직접 등록: 이 기기 원본으로 업로드 · 기록은 원문 정보에 (공개 원문 기록 없음 그대로)');
+  ok(!S('L2').fulltext!.drive?.fileId && S('L2').fulltext!.drive?.message === MANUAL_NO_LOCAL, '이 기기에 원본 없음 → 안내 후 건너뜀');
+  ok(!S('L3').fulltext!.drive?.fileId && /파일 이름이 등록된 원문과 달라/.test(S('L3').fulltext!.drive!.message!), '이전 기록: 이 기기 PDF 이름이 다르면 다른 파일일 수 있어 올리지 않음');
+  ok(!S('N3').fulltext!.drive?.fileId && /다른 파일/.test(S('N3').fulltext!.drive!.message!), '기록된 해시와 다른 PDF는 올리지 않음 (원본 불일치 방지)');
+  ok(S('R1').fulltext!.drive!.fileId !== 'drive-old-version' && files.some((f) => f.id === 'drive-old-version') && files.find((f) => f.id === S('R1').fulltext!.drive!.fileId)!.sha === shaOf('%PDF new'), '원본을 바꾼 자료: 옛 Drive 파일을 재사용·덮어쓰지 않고 새 파일로');
+  ok(S('OAx').pdfSource!.driveFileId === 'oa-drive-file-01' && !!S('OAx').fulltext!.drive?.fileId && S('OAx').fulltext!.drive!.fileId !== 'oa-drive-file-01', '공개 원문 기록(pdfSource)은 그대로, 직접 등록 PDF는 따로 기록');
+  ok(!S('F1').fulltext!.drive?.fileId && /Drive 업로드 실패/.test(S('F1').fulltext!.drive!.message!) && S('F1').fulltext!.hash === 'txt', '업로드 실패: 원문은 그대로, 실패 안내 (나중에 재시도)');
+  ok(files.filter((f) => f.mid !== 'R1' || f.id !== 'drive-old-version').every((f) => /\[[A-Za-z0-9]+\] [0-9a-f]{8}\.pdf$/.test(f.name) || f.id === 'drive-old-version'), 'Drive 파일 이름에 자료 ID·해시 앞 8자');
+  ok(JSON.stringify([...store.values()].map((m) => [m.id, m.fulltext!.hash, m.fulltext!.pages, m.id === 'OAx' || m.id === 'OA' ? m.pdfSource ?? null : m.pdfSource ?? null])) === before, '원문 내용·공개 원문 기록은 바뀌지 않음 (Drive 기록만 추가)');
+
+  // 다시 실행: 올린 자료는 다시 올리지 않고, 실패·미보유만
+  const filesBefore = files.length;
+  const plan2 = planAcquire([...store.values()], { driveOn: true });
+  ok(plan2.driveRetry.join() === 'L2,L3,N3,F1', '재실행 대상: 아직 못 올린 자료만');
+  const r2 = await runAcquire(plan2, deps());
+  ok(r2.uploaded === 1 && !!S('F1').fulltext!.drive?.fileId && files.length === filesBefore + 1, '실패했던 업로드만 재시도 성공');
+  // 같은 자료·같은 파일이 Drive에 이미 있으면 그 파일 재사용 (예: 다른 기기에서 먼저 올렸지만 기록 저장 전)
+  store.set('F1', normalizeMaterial({ ...S('F1'), fulltext: { ...S('F1').fulltext!, drive: undefined } })!);
+  const again = await runAcquire(planAcquire([S('F1')], { driveOn: true }), deps());
+  ok(again.uploaded === 1 && files.length === filesBefore + 1 && S('F1').fulltext!.drive!.fileId === files[files.length - 1].id, '같은 자료 ID·같은 해시 파일은 다시 올리지 않고 재사용');
+
+  // 미연결 상태로 직접 등록: 원문 등록은 완료, 안내만 (연결 후 재시도 대상)
+  const n = mk('NEW', { fulltext: ftOf({ origin: 'manual', fileName: 'new.pdf', pdfSha256: shaOf('%PDF new2') }) });
+  const offRes = await manualDriveUpload(n, file('%PDF new2', 'new.pdf'), { sha256: hex });
+  ok(!offRes.uploaded && /미연결/.test(offRes.fulltext.drive!.message!) && offRes.fulltext.hash === 'txt' && needsDrive({ ...n, fulltext: offRes.fulltext }), '등록 시 Drive 미연결: 원문 등록 유지 · 연결 후 업로드 대상');
+  const onRes = await manualDriveUpload(n, file('%PDF new2', 'new.pdf'), { sha256: hex, drive: manual });
+  ok(onRes.uploaded && !!onRes.fulltext.drive?.fileId && !onRes.fulltext.drive?.message && !needsDrive({ ...n, fulltext: onRes.fulltext }), '등록 시 Drive 연결: 바로 업로드');
+  ok(!isManualFulltext({ ...OA }) && planAcquire([OA], { driveOn: true }).driveRetry.length === 0, '공개 원문으로 저장·업로드된 자료는 대상 아님');
+}
+
 (async () => {
   await storageTests();
   await backupTests();
@@ -2754,6 +2869,7 @@ async function hwpxFigureTests() {
   synthVizTests();
   writingLinkTests();
   await hwpxFigureTests();
+  await manualPdfDriveTests();
   console.log(`\n${failed ? '실패' : '모두 통과'}: ${passed}건 통과, ${failed}건 실패`);
   process.exit(failed ? 1 : 0);
 })().catch((e) => {

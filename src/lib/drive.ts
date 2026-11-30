@@ -397,11 +397,16 @@ export async function uploadBinary(name: string, data: Blob, mime: string, paren
 
 const SAFE_KEY = /^[A-Za-z0-9_-]{1,80}$/;
 /** 이 앱이 올린 원문 PDF를 자료 ID 또는 파일 해시로 찾는다 (같은 폴더 안, 휴지통 제외) — 중복 업로드 방지 */
-export async function findAppPdf(parent: string, materialId: string, sha256: string): Promise<string | null> {
+export async function findAppPdf(parent: string, materialId: string, sha256: string, exact = false): Promise<string | null> {
   if (!SAFE_KEY.test(parent) || !SAFE_KEY.test(materialId)) return null;
   // 해시는 올바른 SHA-256일 때만 조건에 넣는다
-  const bySha = /^[0-9a-f]{64}$/.test(sha256) ? ` or appProperties has { key='aiwikiSha256' and value='${sha256}' }` : '';
-  const q = `'${parent}' in parents and trashed = false and (appProperties has { key='aiwikiMaterialId' and value='${materialId}' }${bySha})`;
+  const validSha = /^[0-9a-f]{64}$/.test(sha256);
+  // exact(직접 등록 PDF): 같은 자료 ID '그리고' 같은 파일 해시일 때만 재사용 (원본을 바꾼 뒤 옛 파일을 잘못 쓰지 않게)
+  if (exact && !validSha) return null;
+  const byId = `appProperties has { key='aiwikiMaterialId' and value='${materialId}' }`;
+  const bySha = validSha ? `appProperties has { key='aiwikiSha256' and value='${sha256}' }` : '';
+  const cond = exact ? `${byId} and ${bySha}` : `${byId}${bySha ? ` or ${bySha}` : ''}`;
+  const q = `'${parent}' in parents and trashed = false and (${cond})`;
   const res = await call(`${API}/files?${new URLSearchParams({ q, fields: 'files(id)', spaces: 'drive', pageSize: '1' })}`);
   return ((await res.json()) as { files?: { id: string }[] }).files?.[0]?.id ?? null;
 }

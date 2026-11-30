@@ -6,13 +6,13 @@ import { supabase } from '../lib/supabase';
 import { readPdf } from '../lib/pdf';
 import { buildFullText, fullTextMeta } from '../lib/fulltext';
 import { loadPdf, saveFullText, savePdf } from '../lib/fulltext-store';
-import { ensureProjectFolders, findAppPdf, uploadNewPdf } from '../lib/drive';
 import { PROJECT_SUBFOLDERS, folderName } from '../lib/projects';
 import { safeFileName } from '../lib/utils';
+import { manualDriveUploader, oaDriveUploader, sha256 } from '../lib/pdf-drive';
 import { checkOaPdfs, manualLinks, requestOaPdf, requestOaPdfTarget } from '../lib/oa-pdf';
 import { requestOaSearch } from '../lib/oa-search';
 import { PDF_STATUS_LABEL, materialDoi } from '../lib/pdf-source';
-import { acquireState, acquireSummary, driveUploader, filterAcquire, planAcquire, runAcquire, type AcquireFilter } from '../lib/pdf-acquire';
+import { acquireState, acquireSummary, filterAcquire, pdfDriveState, planAcquire, runAcquire, type AcquireFilter } from '../lib/pdf-acquire';
 import { finalSelectedIds } from '../lib/triage';
 import { useConnections } from './Sidebar';
 import { useNav } from './ProjectDialog';
@@ -21,11 +21,6 @@ import { Card, Empty, Modal, StatusBadge } from './ui';
 const MAX_PAGES = 1000;
 const SAVE_STOP = '서버 저장에 실패해 원문 확보를 멈췄습니다. 받은 결과는 화면에 남아 있으며, 위쪽 저장 안내에서 다시 시도해 저장되면 이어서 실행할 수 있습니다.';
 const STOP_COST = '중단하면 진행 중인 자료 한 건까지만 처리하고 멈춥니다. 저장된 결과는 유지되고 다음 실행 때 남은 자료만 처리합니다.';
-
-async function sha256(b: Blob) {
-  const d = await crypto.subtle.digest('SHA-256', await b.arrayBuffer());
-  return [...new Uint8Array(d)].map((x) => x.toString(16).padStart(2, '0')).join('');
-}
 
 interface RunState {
   running: boolean;
@@ -110,14 +105,9 @@ export function PdfAcquirePanel({ project, materials, picked }: { project: Proje
       sha256,
       saveLocal: (id, pdf) => savePdf(userId, id, pdf).then(() => undefined),
       loadLocal: (id) => loadPdf(userId, id),
-      drive: conn.drive
-        ? driveUploader({
-            folder: async () => (await ensureProjectFolders(folderName(project), PROJECT_SUBFOLDERS, project.driveFolderId)).materials,
-            find: findAppPdf,
-            create: uploadNewPdf,
-            name: (m) => `${safeFileName(m.title).slice(0, 80) || 'paper'} [${m.id}].pdf`,
-          })
-        : undefined,
+      drive: conn.drive ? oaDriveUploader(project) : undefined,
+      // 직접 등록한 원문 PDF (같은 자료 ID·같은 해시일 때만 기존 파일 재사용)
+      manualDrive: conn.drive ? manualDriveUploader(project) : undefined,
       onProgress: (done, t) => setRun({ running: true, done, total: t }),
     });
     ctrl.current = null;
@@ -220,9 +210,17 @@ export function PdfAcquirePanel({ project, materials, picked }: { project: Proje
                         <span className={st === '확보 완료' ? 'ok-tag' : st === '자동 탐색 가능' ? 'chip' : 'warn-tag'}>{st}</span>
                         {s && <div>{PDF_STATUS_LABEL[s.status]}{s.match === 'review' ? ' · 확인 필요' : ''}</div>}
                         {s?.extractOk === false && <div className="warn-tag">추출 실패</div>}
-                        {s?.status === 'saved' && (s.driveFileId ? <div className="ok-tag">Drive 저장됨</div> : <div className="warn-tag">Drive 미업로드</div>)}
-                        {(s?.message || s?.extractMessage || s?.driveMessage) && <div className="muted">{[s.message, s.extractMessage, s.driveMessage].filter(Boolean).join(' · ')}</div>}
-                        {m.fulltext && !s && <div className="muted">직접 등록한 원문 (변경 안 함)</div>}
+                        {(() => {
+                          // 지금 원문의 Drive 상태: 직접 등록은 원문 기록, 공개 원문은 확보 기록 (서로 섞지 않음)
+                          const d = pdfDriveState(m);
+                          return (
+                            <>
+                              {d && (d.fileId ? <div className="ok-tag">Drive 저장됨</div> : <div className="warn-tag">Drive 미업로드</div>)}
+                              {d?.manual && <div className="muted">직접 등록한 원문{d.message ? ` · ${d.message}` : ''}</div>}
+                              {(s?.message || s?.extractMessage || (!d?.manual && s?.driveMessage)) && <div className="muted">{[s?.message, s?.extractMessage, d?.manual ? '' : s?.driveMessage].filter(Boolean).join(' · ')}</div>}
+                            </>
+                          );
+                        })()}
                         {s?.lookup === 'title' && s.searchResult !== 'clear' && !!s.candidates?.length && (
                           <details>
                             <summary>확인할 후보 {s.candidates.length}건</summary>
@@ -274,6 +272,10 @@ export function PdfAcquirePanel({ project, materials, picked }: { project: Proje
             <li>공개 원문 탐색 {plan.todo.length}건 (같은 DOI 자료 {plan.duplicate.length}건은 함께 처리) · Drive 업로드만 다시 {plan.driveRetry.length}건</li>
             <li>건너뜀: 원문 보유 {plan.hasFulltext.length - plan.driveRetry.length}건 · DOI 없음 {plan.noDoi.length}건 · 확인 완료(미확인·접근 제한·불일치) {plan.checked.length}건</li>
             <li>{conn.drive ? `Google Drive '${folderName(project)}/${PROJECT_SUBFOLDERS.materials}' 폴더에 새 파일로 올립니다 (같은 자료·같은 파일은 다시 올리지 않음).` : 'Google Drive 미연결 — 원문만 앱에 저장합니다.'}</li>
+            {conn.drive && (() => {
+              const manual = plan.driveRetry.filter((id) => { const m = targets.find((x) => x.id === id); return m && pdfDriveState(m)?.manual; }).length;
+              return manual ? <li>그중 직접 등록한 원문 {manual}건: 다시 등록·추출하지 않고 이 기기(브라우저)에 보관된 원본 PDF로만 올립니다. 이 기기에 원본이 없는 자료는 안내만 남기고 건너뜁니다.</li> : null;
+            })()}
             <li>DOI 없는 자료 제목 검색 {plan.titleTodo.length}건 (새 검색 {searches}건 · 이전 결과 재사용 {plan.titleTodo.length - searches}건). 저자·발행연도까지 맞는 후보가 하나일 때만 받고, 여러 건·정보 부족·불일치는 연구자 확인으로 남깁니다. 찾은 DOI는 서지정보에 넣지 않고 따로 기록합니다.</li>
             <li>AI를 부르지 않습니다. OpenAlex 단건 조회는 무료, 제목 검색은 키 없는 무료 일일 예산(하루 약 100건, UTC 자정 초기화) 안에서만 하고 한도를 넘으면 멈춥니다. 공개 위치에서만 받습니다.</li>
             <li className="muted">{STOP_COST}</li>

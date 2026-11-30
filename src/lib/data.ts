@@ -87,7 +87,17 @@ function normFullText(x: unknown): FullTextInfo | undefined {
   if (!isObj(x) || typeof x.hash !== 'string' || !x.hash) return undefined;
   const n = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : 0);
   const q = isObj(x.quality) && (x.quality.level === 'good' || x.quality.level === 'low') ? { level: x.quality.level as 'good' | 'low', reasons: strArr(x.quality.reasons) } : undefined;
-  return { hash: x.hash, fileName: str(x.fileName) ?? '', pages: n(x.pages), chars: n(x.chars), sections: n(x.sections), savedAt: isoDate(x.savedAt) ?? '', cloud: x.cloud === true, ...(n(x.extractorVersion) ? { extractorVersion: n(x.extractorVersion) } : {}), ...(q ? { quality: q } : {}) };
+  // 직접 등록 PDF의 출처·해시·Drive 기록 (없으면 이전 기록 그대로 — 새 항목만 붙음)
+  const origin = x.origin === 'manual' || x.origin === 'oa' ? x.origin : undefined;
+  const sha = typeof x.pdfSha256 === 'string' && /^[0-9a-f]{64}$/.test(x.pdfSha256) ? x.pdfSha256 : undefined;
+  const d = isObj(x.drive) ? x.drive : undefined;
+  const fileId = d && typeof d.fileId === 'string' && /^[A-Za-z0-9_-]{10,200}$/.test(d.fileId) ? d.fileId : undefined;
+  const drive = d ? { ...(fileId ? { fileId } : {}), ...(isoDate(d.at) ? { at: isoDate(d.at) } : {}), ...(str(d.message) ? { message: str(d.message)!.slice(0, 300) } : {}) } : undefined;
+  return {
+    hash: x.hash, fileName: str(x.fileName) ?? '', pages: n(x.pages), chars: n(x.chars), sections: n(x.sections), savedAt: isoDate(x.savedAt) ?? '', cloud: x.cloud === true,
+    ...(n(x.extractorVersion) ? { extractorVersion: n(x.extractorVersion) } : {}), ...(q ? { quality: q } : {}),
+    ...(origin ? { origin } : {}), ...(sha ? { pdfSha256: sha } : {}), ...(drive && Object.keys(drive).length ? { drive } : {}),
+  };
 }
 
 function normTranscript(x: unknown): TranscriptSummary | undefined {
