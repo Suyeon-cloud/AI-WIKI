@@ -13,6 +13,11 @@ import {
   type ProjectEvent,
   type ThesisChapter,
   type ThesisDraft,
+  type ChapterVersion,
+  type IntegrationReview,
+  type PendingDraft,
+  type ReviewIssue,
+  type ReviewIssueType,
 } from '../types';
 import { uid } from './utils';
 import { normFigures } from './figures';
@@ -163,7 +168,57 @@ export function normalizeThesis(x: unknown): ThesisDraft | null {
     ...(isObj(x.synthesisLink) && typeof x.synthesisLink.id === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(x.synthesisLink.id)
       ? { synthesisLink: { id: x.synthesisLink.id, ...(typeof x.synthesisLink.ackKey === 'string' ? { ackKey: x.synthesisLink.ackKey.slice(0, 80) } : {}) } }
       : {}),
+    ...normWritingSafety(x),
   };
+}
+
+/* ───────── 버전·수정안·통합 검토 (형식이 틀린 항목만 버리고 원고는 그대로) ───────── */
+const ISSUE_TYPES: ReviewIssueType[] = ['연결성', '논리', '중복', '용어', '인용', '일관성'];
+const issueType = (x: unknown): ReviewIssueType => (ISSUE_TYPES.includes(x as ReviewIssueType) ? (x as ReviewIssueType) : '논리');
+function normIssue(x: unknown): ReviewIssue | null {
+  if (!isObj(x) || typeof x.problem !== 'string') return null;
+  return { type: issueType(x.type), quote: str(x.quote) ?? '', problem: x.problem, suggestion: str(x.suggestion) ?? '', ...(nonEmpty(x.replacement) ? { replacement: x.replacement as string } : {}), basis: str(x.basis) ?? '' };
+}
+function normWritingSafety(x: Record<string, unknown>): Pick<ThesisDraft, 'history' | 'drafts' | 'review'> {
+  const out: Pick<ThesisDraft, 'history' | 'drafts' | 'review'> = {};
+  const history = Array.isArray(x.history)
+    ? x.history.filter(isObj).filter((v) => nonEmpty(v.id) && nonEmpty(v.chapterId) && typeof v.text === 'string').slice(0, 60)
+        .map((v): ChapterVersion => ({ id: v.id as string, chapterId: v.chapterId as string, title: str(v.title) ?? '', text: v.text as string, ...(Array.isArray(v.citedIds) ? { citedIds: strArr(v.citedIds) } : {}), at: isoDate(v.at) ?? '', reason: str(v.reason) ?? '' }))
+    : [];
+  if (history.length) out.history = history;
+  const drafts = Array.isArray(x.drafts)
+    ? x.drafts.filter(isObj).filter((d) => nonEmpty(d.id) && (d.kind === 'chapter' ? nonEmpty(d.chapterId) && typeof d.text === 'string' : d.kind === 'abstract')).slice(0, 30)
+        .map((d): PendingDraft => ({
+          id: d.id as string, kind: d.kind as PendingDraft['kind'], baseHash: str(d.baseHash) ?? '', model: str(d.model) ?? '', at: isoDate(d.at) ?? '',
+          ...(nonEmpty(d.chapterId) ? { chapterId: d.chapterId as string } : {}), ...(typeof d.text === 'string' ? { text: d.text } : {}),
+          ...(Array.isArray(d.citedIds) ? { citedIds: strArr(d.citedIds) } : {}), ...(Array.isArray(d.todo) ? { todo: strArr(d.todo) } : {}),
+          ...(typeof d.abstractKo === 'string' ? { abstractKo: d.abstractKo } : {}), ...(typeof d.abstractEn === 'string' ? { abstractEn: d.abstractEn } : {}),
+          ...(typeof d.keywordsEn === 'string' ? { keywordsEn: d.keywordsEn } : {}), ...(typeof d.titleEn === 'string' ? { titleEn: d.titleEn } : {}),
+        }))
+    : [];
+  if (drafts.length) out.drafts = drafts;
+  if (isObj(x.review)) {
+    const r = x.review;
+    const chunks: IntegrationReview['chunks'] = {};
+    if (isObj(r.chunks))
+      for (const [k, v] of Object.entries(r.chunks).slice(0, 400))
+        if (isObj(v) && typeof v.summary === 'string')
+          chunks[k] = { summary: v.summary, terms: strArr(v.terms), claims: strArr(v.claims), issues: listOf(v.issues, normIssue), chapterId: str(v.chapterId) ?? '', label: str(v.label) ?? '', at: isoDate(v.at) ?? '', model: str(v.model) ?? '' };
+    const s = isObj(r.summary) && typeof r.summary.overall === 'string' && typeof r.summary.key === 'string' ? r.summary : undefined;
+    const cons = s && isObj(s.consistency) ? s.consistency : {};
+    const decisions: IntegrationReview['decisions'] = {};
+    if (isObj(r.decisions)) for (const [k, v] of Object.entries(r.decisions)) if (v === 'applied' || v === 'dismissed') decisions[k] = v;
+    out.review = {
+      chunks,
+      decisions,
+      ...(s ? { summary: {
+        key: s.key as string, at: isoDate(s.at) ?? '', model: str(s.model) ?? '', overall: s.overall as string,
+        crossIssues: Array.isArray(s.crossIssues) ? s.crossIssues.filter(isObj).filter((c) => typeof c.problem === 'string').map((c) => ({ type: issueType(c.type), chapters: strArr(c.chapters), problem: c.problem as string, suggestion: str(c.suggestion) ?? '', basis: str(c.basis) ?? '' })) : [],
+        consistency: { purpose: str(cons.purpose) ?? '', questions: str(cons.questions) ?? '', method: str(cons.method) ?? '', results: str(cons.results) ?? '' },
+      } } : {}),
+    };
+  }
+  return out;
 }
 
 /** AI가 만든 자료(origin 'AI 생성 자료')를 AI 산출물로 옮긴다 — 원본 자료 라이브러리와 섞이지 않도록 */

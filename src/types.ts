@@ -386,6 +386,43 @@ export interface ThesisDraft {
   figures?: ThesisFigure[];
   /** 집필에 연계할 종합 분석 결과. 이전 기준 결과는 연구자가 확인(ackKey)했을 때만 사용 */
   synthesisLink?: { id: string; ackKey?: string };
+  /** 본문을 바꾸기 직전 상태 (AI 재작성 승인·제안 반영·버전 복원 전). 장마다 최근 5개 */
+  history?: ChapterVersion[];
+  /** 승인 대기 중인 AI 수정안 (기존 장 재작성·초록) — 승인 전에는 본문·초록을 바꾸지 않음 */
+  drafts?: PendingDraft[];
+  /** 통합 검토 결과 (조각별 결과는 같은 내용이면 재사용) */
+  review?: IntegrationReview;
+}
+export interface ChapterVersion { id: string; chapterId: string; title: string; text: string; citedIds?: string[]; at: string; reason: string }
+export interface PendingDraft {
+  id: string;
+  kind: 'chapter' | 'abstract';
+  chapterId?: string;
+  text?: string;
+  citedIds?: string[];
+  todo?: string[];
+  abstractKo?: string;
+  abstractEn?: string;
+  keywordsEn?: string;
+  titleEn?: string;
+  /** 수정안을 만들 때의 원고 해시 (그 뒤 원고가 바뀌었으면 비교 창에서 알림) */
+  baseHash: string;
+  model: string;
+  at: string;
+}
+export type ReviewIssueType = '연결성' | '논리' | '중복' | '용어' | '인용' | '일관성';
+export interface ReviewIssue { type: ReviewIssueType; quote: string; problem: string; suggestion: string; replacement?: string; basis: string }
+export interface ReviewChunkResult { summary: string; terms: string[]; claims: string[]; issues: ReviewIssue[] }
+export interface ReviewSummary {
+  overall: string;
+  crossIssues: { type: ReviewIssueType; chapters: string[]; problem: string; suggestion: string; basis: string }[];
+  consistency: { purpose: string; questions: string; method: string; results: string };
+}
+export interface IntegrationReview {
+  chunks: Record<string, ReviewChunkResult & { chapterId: string; label: string; at: string; model: string }>;
+  summary?: ReviewSummary & { key: string; at: string; model: string };
+  /** 제안별 연구자 결정 */
+  decisions: Record<string, 'applied' | 'dismissed'>;
 }
 export interface ThesisFigure {
   id: string;

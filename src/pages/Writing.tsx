@@ -14,8 +14,11 @@ import { buildThesisHwpx, sectionsOf, type HwpxFigure, type HwpxTemplate, type T
 import { checkBib, formatCitation, segsToText } from '../lib/citation';
 import { checkCitations, type CiteReport } from '../lib/cite-check';
 import { checkFootnotes } from '../lib/footnotes';
-import { downloadFile, safeFileName, uid } from '../lib/utils';
+import { downloadFile, formatDate, safeFileName, uid } from '../lib/utils';
 import { ABSTRACT_SCHEMA, CHAPTER_SCHEMA, OUTLINE_SCHEMA, thesisContext } from '../lib/prompts';
+import { abstractHash, approveChapterDraft, chapterHash, dropDraft, putDraft, restoreVersion, versionsOf } from '../lib/integration-review';
+import { DraftCompareModal, VersionsModal } from '../components/DraftCompare';
+import { IntegrationReviewCard } from '../components/IntegrationReviewCard';
 import { saveOutputToDrive } from '../lib/sync';
 import { Card, Empty, NeedProject, PageHeader, StatusBadge } from '../components/ui';
 import { OutputList } from '../components/Outputs';
@@ -81,6 +84,9 @@ export function Writing({ mode = 'chapters' }: { mode?: WritingMode }) {
   // 업로드 양식 (메모리에만). 없으면 기존 HWPX 출력
   const [tpl, setTpl] = useState<{ template: HwpxTemplate; label: string } | null>(null);
   const ctrl = useRef<AbortController | null>(null);
+  // 승인 대기 수정안 비교 · 이전 버전 창
+  const [compareId, setCompareId] = useState<string | null>(null);
+  const [versionsFor, setVersionsFor] = useState<string | null>(null);
 
   const t = thesis;
   useEffect(() => {
@@ -225,8 +231,13 @@ ${others ? `[이미 쓴 다른 장 (앞부분)]\n${others}\n` : ''}
         schema: CHAPTER_SCHEMA,
         maxTokens: 32000,
       });
-      setChapter(c.id, { text: data.text, citedIds: data.citedIds });
-      if (usage) toast(`${c.title} 초안 완료 · 입력 ${usage.inputTokens.toLocaleString()} / 출력 ${usage.outputTokens.toLocaleString()} 토큰 · 추정 ${usd(usageCost(model || aiWritingModel(), usage, cost.prices))}${ev.materials ? ` · 원문 근거 ${ev.materials}건 활용` : ''}${syn?.claims ? ` · 종합 분석 주장 ${syn.claims}건 연계` : ''}`, 'info');
+      // 이미 쓴 장: 바로 덮어쓰지 않고 수정안으로 보관 → 비교 후 승인해야 반영 (빈 장만 바로 채움)
+      const draftId = uid();
+      if (c.text.trim()) {
+        set({ drafts: putDraft(t!.drafts, { id: draftId, kind: 'chapter', chapterId: c.id, text: data.text, citedIds: data.citedIds, todo: data.todo, baseHash: chapterHash(c.text), model, at: new Date().toISOString() }) });
+        setCompareId(draftId);
+      } else setChapter(c.id, { text: data.text, citedIds: data.citedIds });
+      if (usage) toast(`${c.title} ${c.text.trim() ? '수정안 완료 (비교 후 승인해야 반영)' : '초안 완료'} · 입력 ${usage.inputTokens.toLocaleString()} / 출력 ${usage.outputTokens.toLocaleString()} 토큰 · 추정 ${usd(usageCost(model || aiWritingModel(), usage, cost.prices))}${ev.materials ? ` · 원문 근거 ${ev.materials}건 활용` : ''}${syn?.claims ? ` · 종합 분석 주장 ${syn.claims}건 연계` : ''}`, 'info');
       setTodo((x) => ({ ...x, [c.id]: data.todo }));
       dispatch({
         type: 'addOutput',
@@ -251,17 +262,32 @@ ${others ? `[이미 쓴 다른 장 (앞부분)]\n${others}\n` : ''}
 
   async function makeAbstract() {
     if (!needAi()) return;
-    const body = t!.chapters.map((c) => `${c.title}\n${c.text.slice(0, 3000)}`).join('\n\n');
-    if (!body.replace(/Ⅰ|Ⅱ|Ⅲ|Ⅳ|Ⅴ|\.|\s/g, '')) return toast('본문을 먼저 작성하세요.', 'info');
+    // 실제 원고: 장마다 앞부분(목적·방법)과 끝부분(결과·논의)을 함께 — 미작성 장은 미작성으로 표시
+    const body = t!.chapters
+      .map((c) => (c.text.trim() ? `${c.title}\n${c.text.length > 3000 ? `${c.text.slice(0, 1500)}\n…\n${c.text.slice(-1500)}` : c.text}` : `${c.title}\n(미작성 — 내용을 추정하지 말 것)`))
+      .join('\n\n');
+    if (!t!.chapters.some((c) => c.text.replace(/\s/g, '').length > 50)) return toast('본문을 먼저 작성하세요.', 'info');
+    // 분석 연계: 통합 검토 요약(있을 때)·종합 분석 결론 주장(사용 가능할 때)
+    const syn = link.info?.usable ? synthesisWritingBlock(link.info, { id: 'abstract', title: '결론', sections: [], text: '' }, basis) : null;
+    const reviewNote = t!.review?.summary ? `\n[통합 검토 요약 — 참고]\n${t!.review.summary.overall}\n연구 목적: ${t!.review.summary.consistency.purpose}\n결과·결론: ${t!.review.summary.consistency.results}` : '';
     try {
-      const { data } = await call<{ abstractKo: string; keywordsKo: string[]; titleEn: string; abstractEn: string; keywordsEn: string }>('abstract', {
-        content: `논문 제목: ${title}\n키워드: ${project!.keywords.join(', ')}\n\n[본문]\n${body}\n\n이 논문의 국문초록과 ABSTRACT(영문)를 서식에 맞게 써라.`,
+      const { data, model } = await call<{ abstractKo: string; keywordsKo: string[]; titleEn: string; abstractEn: string; keywordsEn: string }>('abstract', {
+        content: `논문 제목: ${title}\n키워드: ${project!.keywords.join(', ')}\n${project!.overview?.trim() ? `연구 목적·개요: ${project!.overview.trim()}\n` : ''}${project!.questions?.trim() ? `연구 문제: ${project!.questions.trim()}\n` : ''}${syn?.block ? `\n${syn.block}\n` : ''}${reviewNote}\n\n[본문]\n${body}\n\n이 논문의 국문초록과 ABSTRACT(영문)를 서식에 맞게 써라. 본문에 있는 목적·방법·결과·의의만 쓰고, 미작성 장이나 본문에 없는 결과는 만들지 말라.`,
         schema: ABSTRACT_SCHEMA,
         maxTokens: 8000,
       });
-      set({ abstractKo: data.abstractKo, abstractEn: data.abstractEn, keywordsEn: data.keywordsEn, titleEn: t!.titleEn || data.titleEn });
+      const hasAbstract = !!(t!.abstractKo.trim() || t!.abstractEn.trim() || t!.keywordsEn.trim());
+      if (hasAbstract) {
+        // 이미 쓴 초록은 덮어쓰지 않고 수정안으로 → 비교 후 승인
+        const draftId = uid();
+        set({ drafts: putDraft(t!.drafts, { id: draftId, kind: 'abstract', abstractKo: data.abstractKo, abstractEn: data.abstractEn, keywordsEn: data.keywordsEn, titleEn: data.titleEn, baseHash: abstractHash(t!), model, at: new Date().toISOString() }) });
+        setCompareId(draftId);
+        toast('초록 수정안을 만들었습니다. 비교한 뒤 승인해야 반영됩니다.', 'info');
+      } else {
+        set({ abstractKo: data.abstractKo, abstractEn: data.abstractEn, keywordsEn: data.keywordsEn, titleEn: t!.titleEn || data.titleEn });
+        toast('국문초록과 ABSTRACT를 작성했습니다.');
+      }
       if (data.keywordsKo.length && !project!.keywords.length) dispatch({ type: 'updateProject', id: project!.id, patch: { keywords: data.keywordsKo } });
-      toast('국문초록과 ABSTRACT를 작성했습니다.');
     } catch (e) {
       toast(e instanceof AiError ? e.message : String(e), 'error');
     }
@@ -427,9 +453,57 @@ ${others ? `[이미 쓴 다른 장 (앞부분)]\n${others}\n` : ''}
       </>
     );
 
+  const compareDraft = (t.drafts ?? []).find((d) => d.id === compareId) ?? null;
+  const modals = (
+    <>
+      {compareDraft && (
+        <DraftCompareModal
+          t={t}
+          draft={compareDraft}
+          onClose={() => setCompareId(null)}
+          onDiscard={() => { set({ drafts: dropDraft(t.drafts, compareDraft.id) }); setCompareId(null); toast('수정안을 버렸습니다. 원고는 그대로입니다.', 'info'); }}
+          onApprove={() => {
+            if (compareDraft.kind === 'chapter') {
+              const patch = approveChapterDraft(t, compareDraft);
+              if (!patch) return toast('반영할 장이 없습니다.', 'error');
+              set(patch);
+              if (compareDraft.todo?.length) setTodo((x) => ({ ...x, [compareDraft.chapterId!]: compareDraft.todo! }));
+            } else {
+              set({ abstractKo: compareDraft.abstractKo ?? t.abstractKo, abstractEn: compareDraft.abstractEn ?? t.abstractEn, keywordsEn: compareDraft.keywordsEn ?? t.keywordsEn, titleEn: t.titleEn || compareDraft.titleEn || '', drafts: dropDraft(t.drafts, compareDraft.id) });
+            }
+            dispatch({ type: 'log', event: { projectId: project.id, kind: '집필', text: `AI 수정안을 승인해 반영했습니다 (${compareDraft.kind === 'chapter' ? t.chapters.find((c) => c.id === compareDraft.chapterId)?.title ?? '장' : '초록'}).` } });
+            setCompareId(null);
+            toast('수정안을 반영했습니다. 이전 원고는 ‘이전 버전’에서 되돌릴 수 있습니다.', 'success');
+          }}
+        />
+      )}
+      {versionsFor && (() => {
+        const c = t.chapters.find((x) => x.id === versionsFor);
+        if (!c) return null;
+        return (
+          <VersionsModal
+            title={c.title}
+            current={c.text}
+            versions={versionsOf(t.history, c.id)}
+            onClose={() => setVersionsFor(null)}
+            onRestore={(v) => {
+              if (!window.confirm('이 버전으로 되돌립니다. 지금 원고도 이전 버전으로 보관됩니다. 계속할까요?')) return;
+              const patch = restoreVersion(t, v);
+              if (patch) set(patch);
+              setVersionsFor(null);
+              toast('이전 버전으로 되돌렸습니다.', 'success');
+            }}
+          />
+        );
+      })()}
+    </>
+  );
+  const pendingList = (kind: 'chapter' | 'abstract') => (t.drafts ?? []).filter((d) => d.kind === kind);
+
   if (mode === 'compose')
     return (
       <>
+        {modals}
         <PageHeader
           title="통합 집필"
           desc="장별 원고를 모아 국문초록·ABSTRACT·각주·인용·참고문헌을 점검하고, 해당 유형의 형식에 맞춰 HWPX로 출력합니다."
@@ -498,11 +572,15 @@ ${others ? `[이미 쓴 다른 장 (앞부분)]\n${others}\n` : ''}
                 </div>
               </details>
             )}
-            <p className="muted small">통합 집필 화면은 원고를 바꾸지 않습니다. 본문 수정은 챕터 집필에서 합니다.</p>
+            <p className="muted small">통합 집필 화면은 원고를 직접 바꾸지 않습니다. 통합 검토 제안은 연구자가 고르고 승인한 것만 반영하며, 본문 수정은 챕터 집필에서 합니다.</p>
           </Card>
           </div>
           <div className="writing-main">
-          <Card title="국문초록 · ABSTRACT" extra={<button className="btn btn-sm btn-ai" onClick={makeAbstract} disabled={!!busy}>{busy === 'abstract' ? '작성 중…' : 'AI로 초록 쓰기'}</button>}>
+          <IntegrationReviewCard project={project} t={t} title={title} basis={basis} set={set} canAi={needAi} toast={toast} />
+          <Card title="국문초록 · ABSTRACT" extra={<button className="btn btn-sm btn-ai" onClick={makeAbstract} disabled={!!busy}>{busy === 'abstract' ? '작성 중…' : t.abstractKo.trim() || t.abstractEn.trim() ? 'AI 초록 수정안 만들기' : 'AI로 초록 쓰기'}</button>}>
+            {pendingList('abstract').map((d) => (
+              <p key={d.id} className="notice small">승인 대기 중인 초록 수정안이 있습니다 ({formatDate(d.at)}). <button className="link small" onClick={() => setCompareId(d.id)}>비교·승인</button></p>
+            ))}
             <div className="form-grid">
               <label className="span-2">국문초록<textarea rows={4} value={t.abstractKo} onChange={(e) => set({ abstractKo: e.target.value })} /></label>
               <label className="span-2">ABSTRACT<textarea rows={4} value={t.abstractEn} onChange={(e) => set({ abstractEn: e.target.value })} /></label>
@@ -551,6 +629,7 @@ ${others ? `[이미 쓴 다른 장 (앞부분)]\n${others}\n` : ''}
 
   return (
     <>
+      {modals}
       <PageHeader
         title="챕터 집필"
         desc="설계에서 정한 목차에 따라, 근거 자료와 분석 결과를 연계해 장별 원고를 쓰고 표·그림을 넣습니다. 초록·참고문헌·HWPX 출력은 통합 집필에서 합니다."
@@ -618,6 +697,7 @@ ${others ? `[이미 쓴 다른 장 (앞부분)]\n${others}\n` : ''}
                   </button>
                   <button className="btn" onClick={writeAll} disabled={!!busy}>빈 장 모두 쓰기</button>
                   {busy && <button className="btn btn-sm" onClick={() => ctrl.current?.abort()}>취소</button>}
+                  <button className="btn btn-sm" onClick={() => setVersionsFor(chapter.id)}>이전 버전 ({versionsOf(t.history, chapter.id).length})</button>
                   <span className="spacer" />
                   <label className="small">
                     분량
@@ -626,6 +706,9 @@ ${others ? `[이미 쓴 다른 장 (앞부분)]\n${others}\n` : ''}
                     </select>
                   </label>
                 </div>
+                {pendingList('chapter').filter((d) => d.chapterId === chapter.id).map((d) => (
+                  <p key={d.id} className="notice small">이 장의 AI 수정안이 승인 대기 중입니다 ({formatDate(d.at)}). 승인 전에는 본문이 바뀌지 않습니다. <button className="link small" onClick={() => setCompareId(d.id)}>비교·승인</button></p>
+                ))}
                 <p className="muted small">형식: 절은 <code>## 1. 제목</code>, 항은 <code>### 1) 제목</code>, 문단은 한 줄에 하나 — 이 형식대로 HWPX 문단 모양이 정해집니다. 직접 고쳐 써도 됩니다.</p>
                 <textarea ref={editor.ref} onSelect={editor.remember} onKeyUp={editor.remember} onClick={editor.remember} className="editor" value={chapter.text} onChange={(e) => setChapter(chapter.id, { text: e.target.value })} placeholder={'## 1. 연구의 필요성 및 목적\n본문 문단…'} />
                 {sectionsOf(chapter.text).length > 0 && <p className="muted small">절: {sectionsOf(chapter.text).join(' · ')}</p>}

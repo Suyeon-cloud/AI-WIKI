@@ -1004,3 +1004,10 @@ input[type='radio'], input[type='checkbox'], input[type='range'] { width: auto; 
 .ocr-progress { height: 6px; background: #e3e1dc; border-radius: 3px; overflow: hidden; }
 .ocr-progress > span { display: block; height: 100%; background: var(--accent, #2b5fd9); transition: width .2s; }
 .ocr-pick { position: absolute; left: 6px; top: 6px; z-index: 3; background: #fff; border-radius: 4px; padding: 1px 3px; box-shadow: 0 0 0 1px var(--line); }
+
+/* ───────── 수정안 비교 · 통합 검토 ───────── */
+.compare-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 10px 0; }
+.compare-pane { white-space: pre-wrap; word-break: break-word; font-family: inherit; font-size: 13px; line-height: 1.6; max-height: 52vh; overflow: auto; background: #faf9f6; border: 1px solid var(--line); border-radius: 6px; padding: 10px; margin: 4px 0 0; }
+.version-item { border-bottom: 1px solid var(--line); padding: 6px 0; }
+.review-summary { margin: 12px 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: #faf9f6; }
+.review-summary h4 { margin: 0 0 6px; }

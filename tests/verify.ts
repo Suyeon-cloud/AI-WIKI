@@ -23,6 +23,7 @@ import { EXTRA_PAGES, LEGACY_PAGES, NAV, navKeyOf, pageOfHash } from '../src/lib
 import { DRIVE_BLOCKED_TEXT, NO_PDF, ZOOM_STEPS, canvasRatio, clampPage, driveViewUrl, findInPages, fitWidthScale, nextZoom, pdfViewPlan, renderWindow, spanHits } from '../src/lib/pdf-view';
 import { driveMatchTargets, linkedDriveFileIds, matchDrivePdfs, normTitle, planDriveLinks, titleSimilarity as driveTitleSimilarity } from '../src/lib/drive-match';
 import { cleanOcrText, composeOcrPages, defaultLangs, formatRanges, langKey, ocrFullTextInfo, ocrInfo, ocrNotice, ocrScale, parsePages, planOcrRun } from '../src/lib/ocr';
+import { addsFacts, applyIssues, approveChapterDraft, chapterStatus, estimateReview, issueRows, pushHistory, putDraft, restoreVersion, reviewChunks, splitChapter, summaryKey, versionsOf, HISTORY_PER_CHAPTER } from '../src/lib/integration-review';
 import { REF_GROUP_ORDER, groupReferences, planReferences } from '../src/lib/reference-list';
 import { checkView, viewBlockReason, viewHash, viewState } from '../src/lib/base-view';
 import { TRIAGE_BATCH, TRIAGE_BATCH_INPUT_TOKENS, effectiveTriage, filterTriage, finalOnStaleView, finalSelectedIds, matchTriage, needsRejudge, parseTriageBatch, perCallOverLimit, planTriage, reviewNeeded, runTriage, triageSource, triageSummary, triageViewState, withAiTriage, withFinalTriage, withResearcherEdit, withoutFinalTriage, type TriageGenerate } from '../src/lib/triage';
@@ -2993,6 +2994,7 @@ async function reattachPdfTests() {
   pdfViewerTests();
   driveMatchTests();
   ocrTests();
+  integrationTests();
   console.log(`\n${failed ? '실패' : '모두 통과'}: ${passed}건 통과, ${failed}건 실패`);
   process.exit(failed ? 1 : 0);
 })().catch((e) => {
@@ -3370,4 +3372,80 @@ function ocrTests() {
   const pv = read('src/pages/Privacy.tsx');
   ok(pv.includes('jsDelivr') && pv.includes('쪽 이미지·OCR 결과·계정 정보는 보내지 않음') && pv.includes('IndexedDB (OCR)'), '개인정보처리방침: OCR 엔진·언어 데이터 다운로드, 브라우저 캐시 반영');
   ok(/"tesseract\.js": "7\.0\.0"/.test(read('package.json')), 'Tesseract.js 고정 버전 의존성');
+}
+
+
+/** 17-36. 통합 집필: 덮어쓰기 방지(수정안 승인·취소·버전 복원) · 조각별 검토·재사용·비용 · 제안 승인 반영 · 미작성·미수행 결과 생성 금지 */
+function integrationTests() {
+  section('17-36. 통합 집필: 수정안 승인·취소·버전 복원 · 조각별 검토·재사용 · 제안 반영 안전장치');
+  const read = (f: string) => readFileSync(join(process.cwd(), f), 'utf8');
+  const now = new Date('2026-12-18T00:00:00.000Z');
+  const ch = (id: string, title: string, text: string) => ({ id, title, sections: [], text });
+  const base = normalizeThesis({ projectId: 'P1', chapters: [ch('c1', 'Ⅰ. 서론', '## 1. 목적\n본 연구는 한중 드라마 수용을 분석한다. 홍길동(2021)에 따르면 수용자 반응은 다양하다. 이 장은 연구의 배경과 필요성, 연구 문제와 방법을 차례로 서술한다.'), ch('c2', 'Ⅱ. 이론', ''), ch('c3', 'Ⅲ. 결론', '## 1. 요약\n분석 결과 댓글의 정서는 긍정이 많았다. 본 연구는 한중 드라마 수용을 분석한다. 마지막으로 연구의 한계와 후속 연구 방향을 정리한다.')] })!;
+  // 작성 현황
+  const st = chapterStatus(base.chapters);
+  eq(st.map((r) => r.state), ['작성 중', '미작성', '작성 중'], '장별 작성 현황 (미작성 구분)');
+  ok(st[0].citations === 1 && st[0].sections === 1 && st[0].charsNoSpace > 0, '글자 수·절·인용 표기 수');
+  // 수정안: 승인 전 본문 그대로
+  const d = { id: 'd1', kind: 'chapter' as const, chapterId: 'c1', text: '## 1. 목적\n새 서론.', baseHash: 'h', model: 'm', at: now.toISOString() };
+  const withDraft = { ...base, drafts: putDraft(base.drafts, d) };
+  ok(withDraft.chapters[0].text === base.chapters[0].text && withDraft.drafts!.length === 1, '수정안 보관만으로는 본문 변경 없음');
+  eq(putDraft(withDraft.drafts, { ...d, id: 'd2' }).map((x) => x.id), ['d2'], '같은 장의 이전 수정안은 대체');
+  const ap = approveChapterDraft(withDraft, d, now)!;
+  ok(ap.chapters[0].text === '## 1. 목적\n새 서론.' && ap.history![0].text === base.chapters[0].text && ap.history![0].reason.includes('승인') && ap.drafts!.length === 0, '승인: 반영 + 이전 원고 버전 보관 + 수정안 제거');
+  ok(approveChapterDraft({ ...withDraft, chapters: withDraft.chapters.filter((c) => c.id !== 'c1') }, d) === null, '장이 지워졌으면 반영하지 않음');
+  // 버전 복원
+  const t2 = { ...withDraft, ...ap };
+  const back = restoreVersion(t2, versionsOf(t2.history, 'c1')[0], now)!;
+  ok(back.chapters[0].text === base.chapters[0].text && back.history![0].text === '## 1. 목적\n새 서론.', '복원: 이전 버전으로 되돌리고 지금 원고도 보관');
+  let h = undefined as ReturnType<typeof pushHistory> | undefined;
+  for (let i = 0; i < 8; i++) h = pushHistory(h, ch('c1', 'Ⅰ', `v${i}`), 'x', now, `id${i}`);
+  ok(versionsOf(h, 'c1').length === HISTORY_PER_CHAPTER && versionsOf(h, 'c1')[0].text === 'v7', '장마다 최근 5개 보관');
+  ok(pushHistory(h, ch('c1', 'Ⅰ', 'v7'), 'x', now, 'dup') === h && pushHistory([], ch('c9', 'x', '  '), 'x') .length === 0, '같은 내용·빈 본문은 다시 보관하지 않음');
+  // 조각 나누기·검토 키
+  const long = Array.from({ length: 6 }, (_, i) => `## ${i + 1}. 절\n${'가'.repeat(7000)}`).join('\n');
+  const parts = splitChapter(long, 18000);
+  ok(parts.length === 3 && parts.every((p) => p.text.length <= 18000) && parts.map((p) => p.text).join('\n') === long, '긴 장은 절 단위로 18,000자 이하 조각 (내용 손실 없음)');
+  ok(splitChapter('가'.repeat(40000), 18000).every((p) => p.text.length <= 18000), '절 없는 긴 글도 상한 이하로');
+  const frame = '논문 제목: T';
+  const r1 = reviewChunks(base.chapters, frame, 'm', ['홍길동 (2021)']);
+  ok(r1.chunks.length === 2 && r1.skipped[0] === 'Ⅱ. 이론', '미작성 장은 검토 제외');
+  ok(r1.chunks[0].prompt.includes('지어내지 말라') && r1.chunks[0].prompt.includes('[다음 장 첫부분]') && !r1.chunks[0].prompt.includes('Ⅱ. 이론\n'), '조각 프롬프트: 앞뒤 장 경계·생성 금지 지시 (미작성 장 내용 없음)');
+  const r2 = reviewChunks(base.chapters.map((c) => (c.id === 'c3' ? { ...c, text: c.text + ' 추가.' } : c)), frame, 'm', ['홍길동 (2021)']);
+  ok(r2.chunks[1].key !== r1.chunks[1].key && r2.chunks[0].key !== r1.chunks[0].key, '바뀐 장(과 그 경계를 보는 앞 장)만 다시 검토');
+  const r3 = reviewChunks(base.chapters, frame, 'm', ['홍길동 (2021)']);
+  ok(r3.chunks.every((c, i) => c.key === r1.chunks[i].key) && summaryKey('m', r3.chunks, r3.skipped, frame) === summaryKey('m', r1.chunks, r1.skipped, frame), '변경 없으면 같은 키 → 이전 결과 재사용');
+  ok(reviewChunks(base.chapters, frame, 'other', []).chunks[0].key !== r1.chunks[0].key, '모델이 바뀌면 다시 검토');
+  const est = estimateReview(r1.chunks.map((c) => c.prompt), '', 'claude-sonnet-5-5', { 'claude-sonnet-5-5': { input: 2, output: 10 } });
+  ok(est.calls === 3 && est.max > est.expected && est.expected > 0, '예상 비용: 조각 + 전체 요약, 최대 비용');
+  // 제안 → 반영
+  const review = { chunks: { [r1.chunks[0].key]: { summary: 's', terms: [], claims: [], chapterId: 'c1', label: '전체', at: '', model: 'm', issues: [
+    { type: '용어' as const, quote: '한중 드라마 수용을 분석한다', problem: 'p', suggestion: 's', replacement: '한중 드라마의 수용 양상을 분석한다', basis: 'b' },
+    { type: '인용' as const, quote: '수용자 반응은 다양하다', problem: 'p', suggestion: 's', replacement: '수용자 반응은 72%가 긍정이다', basis: 'b' },
+    { type: '논리' as const, quote: '없는 구절', problem: 'p', suggestion: 's', replacement: 'x', basis: 'b' },
+    { type: '연결성' as const, quote: '본 연구는', problem: 'p', suggestion: '연구자가 보완', basis: 'b' },
+  ] } }, decisions: {} };
+  const rows = issueRows(r1.chunks, review, base.chapters);
+  eq(rows.map((r) => r.applicable), [true, false, false, false], '반영 가능: 구절이 한 번 있고 사실을 더하지 않는 제안만');
+  ok(rows[1].why!.includes('수치') && rows[2].why!.includes('찾지 못함') && rows[3].why!.includes('제안만'), '반영 불가 이유 표시 (새 수치·위치 없음·내용 보완)');
+  ok(addsFacts('A는 B다', 'A는 B다 (김철수, 2020)') !== null && addsFacts('2020년 조사', '2020년의 조사') === null, '새 인용·수치 추가 감지');
+  const before = JSON.stringify(base.chapters);
+  const res = applyIssues(base, rows.filter((r) => r.id === rows[0].id || r.id === rows[1].id), now);
+  ok(JSON.stringify(base.chapters) === before, '반영 계산은 원래 원고를 바꾸지 않음 (승인 시 저장)');
+  ok(res.applied.length === 1 && res.skipped.length === 1 && res.patch.chapters[0].text.includes('수용 양상을 분석한다') && res.patch.chapters[2].text.includes('본 연구는 한중 드라마 수용을 분석한다'), '고른 제안만 해당 장에 반영 (다른 장 그대로)');
+  ok(res.patch.history![0].chapterId === 'c1' && res.patch.history![0].text === base.chapters[0].text, '반영 전 원고 버전 보관');
+  // 저장·복원
+  const saved = normalizeThesis({ ...base, ...res.patch, drafts: [d], review: { ...review, decisions: { [rows[0].id]: 'applied', bad: 'x' } } })!;
+  ok(saved.history!.length === 1 && saved.drafts![0].text === d.text && saved.review!.decisions[rows[0].id] === 'applied' && !('bad' in saved.review!.decisions) && saved.review!.chunks[r1.chunks[0].key].issues.length === 4, '버전·수정안·검토 결과 저장·복원 (잘못된 값만 버림)');
+  ok(normalizeThesis({ projectId: 'P', chapters: [ch('a', 'Ⅰ', 'x')] })!.history === undefined, '기존 원고(새 항목 없음)는 그대로 읽힘');
+  // 화면 코드: 기존 장은 수정안으로, 초록도 수정안으로, 실패 시 본문 그대로
+  const w = read('src/pages/Writing.tsx');
+  const wc = w.slice(w.indexOf('async function writeChapter'), w.indexOf('async function writeAll'));
+  ok(/if \(c\.text\.trim\(\)\) \{\s*set\(\{ drafts: putDraft/.test(wc) && /\} else setChapter\(c\.id/.test(wc), '기존 장 재작성: 바로 덮어쓰지 않고 수정안 (빈 장만 바로 채움)');
+  ok(wc.indexOf('catch (e)') > wc.indexOf('putDraft') && !/catch \(e\) \{[^}]*setChapter/.test(wc), '생성 실패 시 원고 그대로');
+  const ab = w.slice(w.indexOf('async function makeAbstract'), w.indexOf('const plan = refPlan!'));
+  ok(/if \(hasAbstract\) \{[\s\S]*putDraft/.test(ab) && ab.includes('미작성') && ab.includes('본문에 없는 결과는 만들지 말라') && ab.includes('synthesisWritingBlock'), '초록: 기존 초록은 수정안으로 · 실제 원고·분석 연계 · 없는 결과 생성 금지');
+  const card = read('src/components/IntegrationReviewCard.tsx');
+  ok(/for \(const c of todo\)/.test(card) && /save\(r\)/.test(card) && card.includes('이어서 검토') && card.includes('abort()') && card.includes('maxCostUsd'), '검토: 남은 조각만 · 조각마다 저장(실패 후 이어서) · 중단 · 비용 한도 확인');
+  ok(!/set\(\{ chapters/.test(card) && /applyIssues\(t, sel\)/.test(card) && card.includes('window.confirm(`고른 제안'), '검토 카드는 승인한 제안만 원고에 반영');
 }
