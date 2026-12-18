@@ -7,13 +7,11 @@ import { hasMyView } from '../types';
 /** 동작 흐름도: 프로젝트 → 자료 수집 → 라이브러리 → AI 분석 → 참고문헌 → AI 집필 → HWPX 출력·저장, 아래는 외부 저장소 */
 export function FlowDiagram({ go }: { go: (p: PageKey) => void }) {
   const steps: { no: string; title: string; sub: string; page: PageKey }[] = [
-    { no: '①', title: '프로젝트', sub: '논문 주제 단위', page: 'dashboard' },
-    { no: '②', title: '자료 수집', sub: 'KCI 검색 · 논문 PDF', page: 'collect' },
-    { no: '③', title: '자료 라이브러리', sub: '주제별 폴더', page: 'library' },
-    { no: '④', title: 'AI 분석', sub: '전체 · 선택 논문', page: 'analysis' },
-    { no: '⑤', title: '참고문헌', sub: '서지사항 목록', page: 'references' },
-    { no: '⑥', title: 'AI 집필', sub: '학위논문 · 학술지논문', page: 'writing' },
-    { no: '⑦', title: 'HWPX 출력·저장', sub: '내려받기 · Drive AI 생성', page: 'writing' },
+    { no: '①', title: '설계', sub: '주제 · 목적 · 문제 · 관점 · 목차', page: 'design' },
+    { no: '②', title: '자료 수집 · 조사', sub: '검색 · 라이브러리 · 서지 · Drive · PDF', page: 'collect' },
+    { no: '③', title: '자료 분석', sub: '분류 · 개별/종합 · 비교표', page: 'analysis' },
+    { no: '④', title: '챕터 집필', sub: '근거 자료 · 장별 집필 · 표/그림', page: 'writing' },
+    { no: '⑤', title: '통합 집필', sub: '초록 · 참고문헌 · 인용 · HWPX', page: 'compose' },
   ];
   return (
     <div className="flow-map" aria-label="AI WIKI 동작 흐름도">
@@ -64,10 +62,12 @@ export function Home() {
       run: nav.openSettings,
     },
     { done: !!project, title: '연구 프로젝트 만들기', desc: '논문 주제 = 라이브러리 폴더 = Obsidian/Drive 폴더', action: '만들기', run: nav.newProject },
-    { done: materials.length > 0, title: '자료 모으기', desc: 'KCI에서 검색하거나 논문 PDF를 넣으면 초록·서지 자동 정리', action: '자료 수집', run: () => nav.go('collect') },
+    { done: !!project?.overview.trim() && !!project?.defaultView.trim(), title: '연구 설계', desc: '연구 주제·목적·문제와 나의 기본 관점, 논문 목차 정하기', action: '설계', run: () => nav.go('design') },
+    { done: materials.length > 0, title: '자료 모으기', desc: 'KCI에서 검색하거나 논문 PDF를 넣으면 초록·서지 자동 정리', action: '자료 수집 · 조사', run: () => nav.go('collect') },
     { done: materials.some(hasMyView), title: '나의 관점 기록', desc: '자료마다 내 해석을 직접 적기 (AI가 대신 쓰지 않음)', action: '라이브러리', run: () => nav.go('library') },
-    { done: outputs.some((o) => o.kind === '전체 분석'), title: 'AI 전체 분석', desc: '모은 자료 전체에서 쟁점·공백·인사이트 도출', action: 'AI 분석', run: () => nav.go('analysis') },
-    { done: !!thesis?.chapters.some((ch) => ch.text.trim()), title: 'AI 집필 → HWPX', desc: '논문 유형·목차를 정하고 학위논문 또는 학술지논문 원고 생성', action: 'AI 집필', run: () => nav.go('writing') },
+    { done: outputs.some((o) => o.kind === '전체 분석' || o.kind === '종합 분석'), title: '자료 분석', desc: '모은 자료를 분류하고 개별·종합 분석으로 쟁점·공백·인사이트 도출', action: '자료 분석', run: () => nav.go('analysis') },
+    { done: !!thesis?.chapters.some((ch) => ch.text.trim()), title: '챕터 집필', desc: '목차에 따라 근거 자료로 장별 원고 작성', action: '챕터 집필', run: () => nav.go('writing') },
+    { done: !!thesis?.abstractKo.trim(), title: '통합 집필 → HWPX', desc: '초록·참고문헌·인용을 점검하고 학위논문 HWPX 출력', action: '통합 집필', run: () => nav.go('compose') },
   ];
   const doneCount = checks.filter((x) => x.done).length;
 

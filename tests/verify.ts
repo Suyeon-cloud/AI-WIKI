@@ -17,6 +17,7 @@ import { DEFAULT_WRITING, SAMPLE_MATERIALS } from '../src/data/sample';
 import { nextRecoveryAcks, recoveryAckKey, recoveryKey, visibleRecovery, type RecoveryCopy } from '../src/lib/idb-store';
 import { checkCitations, extractCitations, matchCitation } from '../src/lib/cite-check';
 import { normalizeAiOutput, normalizeEvent, normalizeProject, normalizeThesis } from '../src/lib/projects';
+import { LEGACY_PAGES, NAV, navKeyOf, pageOfHash } from '../src/lib/nav';
 import { checkView, viewBlockReason, viewHash, viewState } from '../src/lib/base-view';
 import { TRIAGE_BATCH, TRIAGE_BATCH_INPUT_TOKENS, effectiveTriage, filterTriage, finalOnStaleView, finalSelectedIds, matchTriage, needsRejudge, parseTriageBatch, perCallOverLimit, planTriage, reviewNeeded, runTriage, triageSource, triageSummary, triageViewState, withAiTriage, withFinalTriage, withResearcherEdit, withoutFinalTriage, type TriageGenerate } from '../src/lib/triage';
 import type { TriageAi } from '../src/types';
@@ -2980,6 +2981,7 @@ async function reattachPdfTests() {
   await manualPdfDriveTests();
   await reattachPdfTests();
   await outputLimitTests();
+  researchStepTests();
   console.log(`\n${failed ? '실패' : '모두 통과'}: ${passed}건 통과, ${failed}건 실패`);
   process.exit(failed ? 1 : 0);
 })().catch((e) => {
@@ -3086,4 +3088,20 @@ async function outputLimitTests() {
   const calls = [...plan.calls, ...planSynthesis(PS, targets, doc0, DEFAULT_COST).calls];
   const base = estimate('claude-sonnet-5-5', calls, DEFAULT_COST).maxUsd;
   ok(overflowReserveUsd('claude-sonnet-5-5', calls, DEFAULT_COST) > base, '출력 초과 시 추가 비용(최대) 어림은 계획 비용보다 큼 (끊긴 요청 + 다시 요청)');
+}
+
+/** 17-30. 연구 절차 5단계 메뉴: 순서 · 예전 주소 호환 · 메뉴 표시 · 설계 필드 보존 */
+function researchStepTests() {
+  section('17-30. 연구 절차 5단계: 설계 → 수집·조사 → 분석 → 챕터 집필 → 통합 집필 · 예전 주소 호환');
+  eq(NAV.filter((n) => n.step).map((n) => `${n.step}:${n.key}`), ['1:design', '2:collect', '3:analysis', '4:writing', '5:compose'], '메뉴 5단계 순서');
+  eq(NAV.filter((n) => n.step).map((n) => n.label), ['설계', '자료 수집 · 조사', '자료 분석', '챕터 집필', '통합 집필'], '메뉴 이름');
+  for (const h of ['collect', 'library', 'analysis', 'writing', 'references', 'settings', 'dashboard', 'design', 'compose', 'home'])
+    ok(pageOfHash(`#${h}`) === h, `예전·새 주소 #${h} 그대로 열림`);
+  ok(pageOfHash('') === 'home' && pageOfHash('#없는화면') === 'home', '빈 주소·모르는 주소 → 시작하기');
+  eq(LEGACY_PAGES.map((p) => navKeyOf(p)), ['collect', 'settings', 'collect'], '예전 주소의 메뉴 표시: 라이브러리·서지정보 → 자료 수집·조사, 대시보드 → 연구 설정');
+  ok(navKeyOf('writing') === 'writing' && navKeyOf('compose') === 'compose' && navKeyOf('design') === 'design', '새 단계는 자기 메뉴에 표시');
+  const base = { id: 'pq', name: '연구', topic: 't', keywords: ['k'], overview: '목적', defaultView: '관점', createdAt: '2026-01-01T00:00:00.000Z' };
+  ok(normalizeProject({ ...base, questions: '연구 문제 1\n연구 문제 2' })!.questions === '연구 문제 1\n연구 문제 2', '설계: 연구 문제 저장·복원');
+  const old = normalizeProject(base)!;
+  ok(!('questions' in old) && old.overview === '목적' && old.defaultView === '관점', '연구 문제가 없던 기존 프로젝트는 그대로 (빈 필드 추가 없음)');
 }

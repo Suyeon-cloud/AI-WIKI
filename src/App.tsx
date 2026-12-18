@@ -13,7 +13,8 @@ import { Home } from './pages/Home';
 import { Collect } from './pages/Collect';
 import { Analysis } from './pages/Analysis';
 import { Writing } from './pages/Writing';
-import { References } from './pages/References';
+import { Design } from './pages/Design';
+import { Compose } from './pages/Compose';
 import { Settings, SettingsModal } from './pages/Settings';
 
 /** 합쳐진 화면의 해당 영역으로 스크롤 (화면이 그려진 뒤): #library → 라이브러리, #dashboard → 프로젝트 목록 */
@@ -69,10 +70,12 @@ function Workspace() {
           <TopBar />
           <div className="main-inner">
             {page === 'home' && <Home />}
-            {(page === 'collect' || page === 'library') && <Collect />}
+            {page === 'design' && <Design />}
+            {(page === 'collect' || page === 'library') && <Collect key="collect" />}
+            {page === 'references' && <Collect key="bib" initialTab="bib" />}
             {page === 'analysis' && <Analysis />}
-            {page === 'writing' && <Writing />}
-            {page === 'references' && <References />}
+            {page === 'writing' && <Writing mode="chapters" />}
+            {page === 'compose' && <Compose />}
             {(page === 'settings' || page === 'dashboard') && <Settings />}
           </div>
           <Footer />

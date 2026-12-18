@@ -63,6 +63,7 @@ export function normalizeProject(x: unknown): Project | null {
     topic: str(x.topic) ?? name,
     keywords: strArr(x.keywords),
     overview: str(x.overview) ?? '',
+    questions: nonEmpty(x.questions),
     defaultView: str(x.defaultView) ?? '',
     status: PROJECT_STATUSES.includes(x.status as Project['status']) ? (x.status as Project['status']) : '진행 중',
     createdAt,

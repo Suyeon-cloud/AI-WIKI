@@ -26,6 +26,7 @@ import { ChapterRecsCard, FiguresCard, SynthesisLinkCard, useInsertAtCursor, use
 import { figureRefsBlock, synthesisWritingBlock } from '../lib/writing-link';
 import { captionChapters, compactCompareRows, figureNumbers, figureSource, pngSize, resolveRefs, tableRowsOf } from '../lib/figures';
 import { svgToPng } from '../components/SynthesisVisuals';
+import { References } from './References';
 
 /** 스킬 파일의 frontmatter를 뺀 본문 = AI 집필 시스템 지침 */
 const SKILL = SKILL_MD.replace(/^---[\s\S]*?---\s*/, '');
@@ -58,7 +59,15 @@ const refLine = (m: Material) => {
   return s ? segsToText(s) : m.title;
 };
 
-export function Writing() {
+/**
+ * 집필 화면. 같은 원고·상태를 쓰고 보여 주는 카드만 나눈다 (화면을 바꿔도 본문은 바뀌지 않음).
+ * - outline: 1단계 설계의 논문 유형·목차
+ * - chapters: 4단계 챕터 집필 (근거 자료·분석 연계·장별 집필·표/그림 삽입)
+ * - compose: 5단계 통합 집필 (논문 정보·전체 원고·초록·각주·인용 점검·참고문헌·HWPX)
+ */
+export type WritingMode = 'outline' | 'chapters' | 'compose';
+
+export function Writing({ mode = 'chapters' }: { mode?: WritingMode }) {
   const { state, dispatch, toast } = useStore();
   const { project, materials, outputs, thesis } = useProject();
   const nav = useNav();
@@ -76,8 +85,8 @@ export function Writing() {
   const t = thesis;
   useEffect(() => {
     setActive(t?.chapters[0]?.id ?? null);
-    // 근거 자료 기본값: 참고문헌 선택 자료 + 관련도 4 이상
-    if (project && t && !t.materialIds.length && materials.length)
+    // 근거 자료 기본값: 참고문헌 선택 자료 + 관련도 4 이상 (예전 집필 화면과 같이 챕터 집필을 열 때만)
+    if (mode === 'chapters' && project && t && !t.materialIds.length && materials.length)
       dispatch({ type: 'thesis', projectId: project.id, patch: { materialIds: materials.filter((m) => m.citationIncluded || m.relevance >= 4).map((m) => m.id) } });
   }, [project?.id]);
 
@@ -92,9 +101,9 @@ export function Writing() {
   const insights = outputs.filter((o) => o.kind === '전체 분석');
 
   if (!project || !t)
-    return (
+    return mode === 'outline' ? null : (
       <>
-        <PageHeader title="AI 집필" desc="외대 학위논문 서식으로 원고를 작성합니다." />
+        <PageHeader title={mode === 'compose' ? '통합 집필' : '챕터 집필'} desc="외대 학위논문 서식으로 원고를 작성합니다." />
         <NeedProject onCreate={nav.newProject} />
       </>
     );
@@ -358,14 +367,9 @@ ${others ? `[이미 쓴 다른 장 (앞부분)]\n${others}\n` : ''}
 
   const totalChars = t.chapters.reduce((s, c) => s + c.text.length, 0);
 
-  return (
-    <>
-      <PageHeader
-        title="AI 집필"
-        desc="논문 유형과 목차를 정하면 모은 자료를 근거로 장별 원고를 쓰고, 해당 유형의 형식에 맞춰 HWPX로 출력합니다."
-        badges={<><StatusBadge s="ai">{aiModelLabel(aiWritingModel())}</StatusBadge><span className="chip chip-strong">스킬: {isJournal ? 'journal-article-writing' : 'hufs-thesis-writing'}</span></>}
-      />
-
+  if (mode === 'outline')
+    return (
+      <>
       <div className="tabs analysis-tabs paper-tabs" role="tablist">
         <button role="tab" aria-selected={!isJournal} className={!isJournal ? 'active' : ''} onClick={() => switchType('학위논문')} disabled={!!busy}>
           <b>학위논문</b>
@@ -377,8 +381,55 @@ ${others ? `[이미 쓴 다른 장 (앞부분)]\n${others}\n` : ''}
         </button>
       </div>
 
-      <div className="writing-layout">
-        <div className="writing-side">
+      <Card
+            title="목차"
+            extra={
+              <div className="btn-group">
+                <button className="btn btn-sm" onClick={() => { set({ chapters: toChapters(isJournal ? JOURNAL_OUTLINE : DEFAULT_OUTLINE, t.chapters) }); setActive(null); }} disabled={!!busy}>기본 목차</button>
+                <button className="btn btn-sm btn-ai" onClick={suggestOutline} disabled={!!busy}>{busy === 'outline' ? '제안 중…' : 'AI 목차 제안'}</button>
+              </div>
+            }
+          >
+            {t.chapters.length === 0 ? (
+              <Empty>{isJournal ? '투고 계획에 맞는 목차를 입력하거나' : '지도교수와 협의한 목차를 입력하거나'} 기본 목차·AI 제안으로 시작하세요.</Empty>
+            ) : (
+              <ul className="outline-edit">
+                {t.chapters.map((c, i) => (
+                  <li key={c.id} className={c.id === active ? 'active' : ''}>
+                    <div className="outline-row">
+                      <input value={c.title} onChange={(e) => setChapter(c.id, { title: e.target.value })} onFocus={() => setActive(c.id)} />
+                      <span className={c.text.trim() ? 'ok-tag' : 'muted small'}>{c.text.trim() ? `${c.text.length.toLocaleString()}자` : '미작성'}</span>
+                      <button className="link small" title="장 삭제" onClick={() => set({ chapters: t.chapters.filter((x) => x.id !== c.id) })}>✕</button>
+                    </div>
+                    <textarea
+                      rows={Math.max(2, c.sections.length)}
+                      value={c.sections.join('\n')}
+                      onChange={(e) => setChapter(c.id, { sections: e.target.value.split('\n') })}
+                      onFocus={() => setActive(c.id)}
+                      placeholder="절 제목 (한 줄에 하나)"
+                    />
+                    {i === t.chapters.length - 1 && null}
+                  </li>
+                ))}
+              </ul>
+            )}
+            <button className="link small" onClick={() => set({ chapters: [...t.chapters, { id: uid(), title: `${['Ⅰ', 'Ⅱ', 'Ⅲ', 'Ⅳ', 'Ⅴ', 'Ⅵ', 'Ⅶ', 'Ⅷ'][t.chapters.length] ?? t.chapters.length + 1}. `, sections: [], text: '' }] })}>
+              ＋ 장 추가
+            </button>
+          </Card>
+      </>
+    );
+
+  if (mode === 'compose')
+    return (
+      <>
+        <PageHeader
+          title="통합 집필"
+          desc="장별 원고를 모아 국문초록·ABSTRACT·각주·인용·참고문헌을 점검하고, 해당 유형의 형식에 맞춰 HWPX로 출력합니다."
+          badges={<><StatusBadge s="ai">{aiModelLabel(aiWritingModel())}</StatusBadge><span className="chip chip-strong">스킬: {isJournal ? 'journal-article-writing' : 'hufs-thesis-writing'}</span><span className="chip">{isJournal ? '학술지논문' : '학위논문'} — 유형은 <button className="link small" onClick={() => nav.go('design')}>설계</button>에서 변경</span></>}
+        />
+        <div className="writing-layout">
+          <div className="writing-side">
           <Card title={isJournal ? '논문 정보' : '논문 정보 (표지·심사청구서)'} extra={<button className="link small" onClick={() => nav.editProject(project)}>{isJournal ? '저자 정보 수정' : '학과·지도교수 수정'}</button>}>
             <label className="field">
               <span className="field-label">논문 제목</span>
@@ -420,124 +471,30 @@ ${others ? `[이미 쓴 다른 장 (앞부분)]\n${others}\n` : ''}
             </dl>
             )}
           </Card>
-
-          <Card title={`근거 자료 (${basis.length}건)`} extra={<span className="muted small">AI는 이 자료만 인용</span>}>
-            {materials.length === 0 ? (
-              <Empty>자료가 없습니다.</Empty>
+          <Card title={`전체 원고 (${t.chapters.length}개 장 · ${totalChars.toLocaleString()}자)`} extra={<button className="link small" onClick={() => nav.go('writing')}>챕터 집필에서 수정</button>}>
+            {t.chapters.length === 0 ? (
+              <Empty>목차가 없습니다. <button className="link" onClick={() => nav.go('design')}>설계</button>에서 목차를 정한 뒤 챕터 집필에서 장별 원고를 쓰세요.</Empty>
             ) : (
               <ul className="check-list">
-                {materials.map((m) => (
-                  <li key={m.id}>
-                    <label>
-                      <input
-                        type="checkbox"
-                        checked={t.materialIds.includes(m.id)}
-                        onChange={() => set({ materialIds: t.materialIds.includes(m.id) ? t.materialIds.filter((x) => x !== m.id) : [...t.materialIds, m.id] })}
-                      />
-                      <span>{m.title}</span>
-                      {!checkBib(m).complete && <span className="warn-tag" title="참고문헌 목록에서 빠짐">서지 확인</span>}
-                    </label>
-                  </li>
-                ))}
-              </ul>
-            )}
-            <label className="field" style={{ marginTop: 10 }}>
-              <span className="field-label">AI 전체 분석 결과 참고 (선택)</span>
-              <select value={insightId} onChange={(e) => setInsightId(e.target.value)}>
-                <option value="">사용 안 함</option>
-                {insights.map((o) => <option key={o.id} value={o.id}>{o.title}</option>)}
-              </select>
-            </label>
-          </Card>
-
-          <SynthesisLinkCard link={link} set={set} basis={basis} chapter={chapter} />
-
-          <Card
-            title="목차"
-            extra={
-              <div className="btn-group">
-                <button className="btn btn-sm" onClick={() => { set({ chapters: toChapters(isJournal ? JOURNAL_OUTLINE : DEFAULT_OUTLINE, t.chapters) }); setActive(null); }} disabled={!!busy}>기본 목차</button>
-                <button className="btn btn-sm btn-ai" onClick={suggestOutline} disabled={!!busy}>{busy === 'outline' ? '제안 중…' : 'AI 목차 제안'}</button>
-              </div>
-            }
-          >
-            {t.chapters.length === 0 ? (
-              <Empty>{isJournal ? '투고 계획에 맞는 목차를 입력하거나' : '지도교수와 협의한 목차를 입력하거나'} 기본 목차·AI 제안으로 시작하세요.</Empty>
-            ) : (
-              <ul className="outline-edit">
-                {t.chapters.map((c, i) => (
-                  <li key={c.id} className={c.id === active ? 'active' : ''}>
-                    <div className="outline-row">
-                      <input value={c.title} onChange={(e) => setChapter(c.id, { title: e.target.value })} onFocus={() => setActive(c.id)} />
-                      <span className={c.text.trim() ? 'ok-tag' : 'muted small'}>{c.text.trim() ? `${c.text.length.toLocaleString()}자` : '미작성'}</span>
-                      <button className="link small" title="장 삭제" onClick={() => set({ chapters: t.chapters.filter((x) => x.id !== c.id) })}>✕</button>
-                    </div>
-                    <textarea
-                      rows={Math.max(2, c.sections.length)}
-                      value={c.sections.join('\n')}
-                      onChange={(e) => setChapter(c.id, { sections: e.target.value.split('\n') })}
-                      onFocus={() => setActive(c.id)}
-                      placeholder="절 제목 (한 줄에 하나)"
-                    />
-                    {i === t.chapters.length - 1 && null}
-                  </li>
-                ))}
-              </ul>
-            )}
-            <button className="link small" onClick={() => set({ chapters: [...t.chapters, { id: uid(), title: `${['Ⅰ', 'Ⅱ', 'Ⅲ', 'Ⅳ', 'Ⅴ', 'Ⅵ', 'Ⅶ', 'Ⅷ'][t.chapters.length] ?? t.chapters.length + 1}. `, sections: [], text: '' }] })}>
-              ＋ 장 추가
-            </button>
-          </Card>
-        </div>
-
-        <div className="writing-main">
-          <Card
-            title={chapter ? chapter.title : '본문'}
-            extra={<span className="muted small">전체 {totalChars.toLocaleString()}자</span>}
-          >
-            {t.chapters.length > 0 && (
-              <div className="chapter-tabs">
                 {t.chapters.map((c) => (
-                  <button key={c.id} className={c.id === active ? 'active' : ''} onClick={() => setActive(c.id)}>
-                    {c.title.split('.')[0] || '장'}
-                    {c.text.trim() && <i className="dot" />}
-                  </button>
+                  <li key={c.id}>
+                    <span>{c.title}</span> <span className={c.text.trim() ? 'ok-tag' : 'muted small'}>{c.text.trim() ? `${c.text.length.toLocaleString()}자` : '미작성'}</span>
+                  </li>
                 ))}
-              </div>
+              </ul>
             )}
-            {!chapter ? (
-              <Empty>왼쪽 목차에서 장을 선택하세요.</Empty>
-            ) : (
-              <>
-                <div className="toolbar">
-                  <button className="btn btn-primary" onClick={() => writeChapter(chapter)} disabled={!!busy}>
-                    {busy === `ch:${chapter.id}` ? `AI가 쓰는 중… ${chars ? `(${chars.toLocaleString()}자)` : ''}` : chapter.text.trim() ? 'AI로 이 장 다시 쓰기' : 'AI로 이 장 쓰기'}
-                  </button>
-                  <button className="btn" onClick={writeAll} disabled={!!busy}>빈 장 모두 쓰기</button>
-                  {busy && <button className="btn btn-sm" onClick={() => ctrl.current?.abort()}>취소</button>}
-                  <span className="spacer" />
-                  <label className="small">
-                    분량
-                    <select value={length} onChange={(e) => setLength(Number(e.target.value))} style={{ width: 'auto', marginLeft: 6 }}>
-                      {[2000, 4000, 6000, 8000, 12000].map((n) => <option key={n} value={n}>{n.toLocaleString()}자</option>)}
-                    </select>
-                  </label>
+            {t.chapters.some((c) => c.text.trim()) && (
+              <details>
+                <summary className="small">전체 원고 읽기 (읽기 전용)</summary>
+                <div className="small" style={{ whiteSpace: 'pre-wrap', maxHeight: 480, overflow: 'auto', marginTop: 8 }}>
+                  {t.chapters.map((c) => `${c.title}\n\n${c.text}`).join('\n\n')}
                 </div>
-                <p className="muted small">형식: 절은 <code>## 1. 제목</code>, 항은 <code>### 1) 제목</code>, 문단은 한 줄에 하나 — 이 형식대로 HWPX 문단 모양이 정해집니다. 직접 고쳐 써도 됩니다.</p>
-                <textarea ref={editor.ref} onSelect={editor.remember} onKeyUp={editor.remember} onClick={editor.remember} className="editor" value={chapter.text} onChange={(e) => setChapter(chapter.id, { text: e.target.value })} placeholder={'## 1. 연구의 필요성 및 목적\n본문 문단…'} />
-                {sectionsOf(chapter.text).length > 0 && <p className="muted small">절: {sectionsOf(chapter.text).join(' · ')}</p>}
-                {todo[chapter.id]?.length ? (
-                  <div className="notice">
-                    <b>연구자 확인 사항 (AI 메모)</b>
-                    <ul>{todo[chapter.id].map((x) => <li key={x}>{x}</li>)}</ul>
-                  </div>
-                ) : null}
-              </>
+              </details>
             )}
+            <p className="muted small">통합 집필 화면은 원고를 바꾸지 않습니다. 본문 수정은 챕터 집필에서 합니다.</p>
           </Card>
-
-          {chapter && <ChapterRecsCard chapter={chapter} materials={materials} basisIds={new Set(t.materialIds)} info={link.info} onAdd={(ids) => { set({ materialIds: [...new Set([...t.materialIds, ...ids])] }); toast(`근거 자료에 ${ids.length}건 추가했습니다.`); }} />}
-
+          </div>
+          <div className="writing-main">
           <Card title="국문초록 · ABSTRACT" extra={<button className="btn btn-sm btn-ai" onClick={makeAbstract} disabled={!!busy}>{busy === 'abstract' ? '작성 중…' : 'AI로 초록 쓰기'}</button>}>
             <div className="form-grid">
               <label className="span-2">국문초록<textarea rows={4} value={t.abstractKo} onChange={(e) => set({ abstractKo: e.target.value })} /></label>
@@ -545,19 +502,9 @@ ${others ? `[이미 쓴 다른 장 (앞부분)]\n${others}\n` : ''}
               <label className="span-2">Keywords<input value={t.keywordsEn} onChange={(e) => set({ keywordsEn: e.target.value })} /></label>
             </div>
           </Card>
-
           {citeReport && <CiteCheckCard report={citeReport} chapters={[...t.chapters, ...captionChapters(t.figures ?? [])]} onFix={() => nav.go('references')} />}
-          <FiguresCard
-            thesis={t}
-            set={set}
-            chapters={t.chapters}
-            activeId={chapter?.id ?? null}
-            docType={t.docType ?? '학위논문'}
-            title={title}
-            onInsert={(token) => chapter && editor.insert(token, chapter.text, (next) => setChapter(chapter.id, { text: next }))}
-          />
           <FootnoteCard chapters={t.chapters} />
-
+          <References part="list" />
           <Card title={isJournal ? '출력 — 학술지 투고 원고 HWPX' : '출력 — 한국외대 학위논문 서식 HWPX'}>
             <ol className="export-steps">
               {isJournal ? (
@@ -589,8 +536,118 @@ ${others ? `[이미 쓴 다른 장 (앞부분)]\n${others}\n` : ''}
             </p>
             <HwpxTemplateCheck journal={isJournal} onTemplate={setTpl} />
           </Card>
+          <OutputList kinds={['학위논문 HWPX', '학술지논문 HWPX']} title="출력 기록 (HWPX)" />
+          </div>
+        </div>
+      </>
+    );
 
-          <OutputList kinds={['목차 제안', '집필 초안', '학위논문 HWPX', '학술지논문 HWPX']} title="집필 기록 (AI 결과물)" />
+  return (
+    <>
+      <PageHeader
+        title="챕터 집필"
+        desc="설계에서 정한 목차에 따라, 근거 자료와 분석 결과를 연계해 장별 원고를 쓰고 표·그림을 넣습니다. 초록·참고문헌·HWPX 출력은 통합 집필에서 합니다."
+        badges={<><StatusBadge s="ai">{aiModelLabel(aiWritingModel())}</StatusBadge><span className="chip chip-strong">스킬: {isJournal ? 'journal-article-writing' : 'hufs-thesis-writing'}</span><span className="chip">{isJournal ? '학술지논문' : '학위논문'} — 유형은 <button className="link small" onClick={() => nav.go('design')}>설계</button>에서 변경</span></>}
+      />
+
+      <div className="writing-layout">
+        <div className="writing-side">
+          <Card title={`근거 자료 (${basis.length}건)`} extra={<span className="muted small">AI는 이 자료만 인용</span>}>
+            {materials.length === 0 ? (
+              <Empty>자료가 없습니다.</Empty>
+            ) : (
+              <ul className="check-list">
+                {materials.map((m) => (
+                  <li key={m.id}>
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={t.materialIds.includes(m.id)}
+                        onChange={() => set({ materialIds: t.materialIds.includes(m.id) ? t.materialIds.filter((x) => x !== m.id) : [...t.materialIds, m.id] })}
+                      />
+                      <span>{m.title}</span>
+                      {!checkBib(m).complete && <span className="warn-tag" title="참고문헌 목록에서 빠짐">서지 확인</span>}
+                    </label>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <label className="field" style={{ marginTop: 10 }}>
+              <span className="field-label">AI 전체 분석 결과 참고 (선택)</span>
+              <select value={insightId} onChange={(e) => setInsightId(e.target.value)}>
+                <option value="">사용 안 함</option>
+                {insights.map((o) => <option key={o.id} value={o.id}>{o.title}</option>)}
+              </select>
+            </label>
+          </Card>
+
+          <SynthesisLinkCard link={link} set={set} basis={basis} chapter={chapter} />
+        </div>
+
+        <div className="writing-main">
+          <Card
+            title={chapter ? chapter.title : '본문'}
+            extra={<span className="muted small">전체 {totalChars.toLocaleString()}자</span>}
+          >
+            {t.chapters.length > 0 && (
+              <div className="chapter-tabs">
+                {t.chapters.map((c) => (
+                  <button key={c.id} className={c.id === active ? 'active' : ''} onClick={() => setActive(c.id)}>
+                    {c.title.split('.')[0] || '장'}
+                    {c.text.trim() && <i className="dot" />}
+                  </button>
+                ))}
+              </div>
+            )}
+            {t.chapters.length === 0 ? (
+              <Empty>목차가 없습니다. <button className="link" onClick={() => nav.go('design')}>설계</button>에서 논문 목차(장·절)를 먼저 정하세요.</Empty>
+            ) : !chapter ? (
+              <Empty>위의 장 탭에서 쓸 장을 선택하세요.</Empty>
+            ) : (
+              <>
+                <div className="toolbar">
+                  <button className="btn btn-primary" onClick={() => writeChapter(chapter)} disabled={!!busy}>
+                    {busy === `ch:${chapter.id}` ? `AI가 쓰는 중… ${chars ? `(${chars.toLocaleString()}자)` : ''}` : chapter.text.trim() ? 'AI로 이 장 다시 쓰기' : 'AI로 이 장 쓰기'}
+                  </button>
+                  <button className="btn" onClick={writeAll} disabled={!!busy}>빈 장 모두 쓰기</button>
+                  {busy && <button className="btn btn-sm" onClick={() => ctrl.current?.abort()}>취소</button>}
+                  <span className="spacer" />
+                  <label className="small">
+                    분량
+                    <select value={length} onChange={(e) => setLength(Number(e.target.value))} style={{ width: 'auto', marginLeft: 6 }}>
+                      {[2000, 4000, 6000, 8000, 12000].map((n) => <option key={n} value={n}>{n.toLocaleString()}자</option>)}
+                    </select>
+                  </label>
+                </div>
+                <p className="muted small">형식: 절은 <code>## 1. 제목</code>, 항은 <code>### 1) 제목</code>, 문단은 한 줄에 하나 — 이 형식대로 HWPX 문단 모양이 정해집니다. 직접 고쳐 써도 됩니다.</p>
+                <textarea ref={editor.ref} onSelect={editor.remember} onKeyUp={editor.remember} onClick={editor.remember} className="editor" value={chapter.text} onChange={(e) => setChapter(chapter.id, { text: e.target.value })} placeholder={'## 1. 연구의 필요성 및 목적\n본문 문단…'} />
+                {sectionsOf(chapter.text).length > 0 && <p className="muted small">절: {sectionsOf(chapter.text).join(' · ')}</p>}
+                <p className="muted small">
+                  목차의 절 구성: {chapter.sections.filter((x) => x.trim()).join(' · ') || '없음'} — <button className="link small" onClick={() => nav.go('design')}>설계에서 목차 수정</button>
+                </p>
+                {todo[chapter.id]?.length ? (
+                  <div className="notice">
+                    <b>연구자 확인 사항 (AI 메모)</b>
+                    <ul>{todo[chapter.id].map((x) => <li key={x}>{x}</li>)}</ul>
+                  </div>
+                ) : null}
+              </>
+            )}
+          </Card>
+
+          {chapter && <ChapterRecsCard chapter={chapter} materials={materials} basisIds={new Set(t.materialIds)} info={link.info} onAdd={(ids) => { set({ materialIds: [...new Set([...t.materialIds, ...ids])] }); toast(`근거 자료에 ${ids.length}건 추가했습니다.`); }} />}
+
+          <FiguresCard
+            thesis={t}
+            set={set}
+            chapters={t.chapters}
+            activeId={chapter?.id ?? null}
+            docType={t.docType ?? '학위논문'}
+            title={title}
+            onInsert={(token) => chapter && editor.insert(token, chapter.text, (next) => setChapter(chapter.id, { text: next }))}
+          />
+
+          <OutputList kinds={['목차 제안', '집필 초안']} title="집필 기록 (AI 결과물)" />
         </div>
       </div>
     </>

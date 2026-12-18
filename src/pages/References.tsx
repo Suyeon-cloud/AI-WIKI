@@ -20,7 +20,7 @@ import {
   type CitationStyle,
   type Seg,
 } from '../lib/citation';
-import { Card, Empty, MaterialType, NeedProject, PageHeader, Relevance, StatusBadge } from '../components/ui';
+import { Card, Empty, MaterialType, NeedProject, Relevance } from '../components/ui';
 import { matchBibQuery, matchRefType, type RefTypeFilter } from '../lib/bib-search';
 import { useProject } from '../store';
 import { useNav } from '../components/ProjectDialog';
@@ -176,7 +176,11 @@ function BibEditor({ m, style, onClose }: { m: Material; style: CitationStyle; o
   );
 }
 
-export function References() {
+/**
+ * 참고문헌. part='bib': 자료 수집·조사의 '서지정보' 탭 (후보·서지 입력·목록 미리보기 전체),
+ * part='list': 통합 집필의 참고문헌 목록 (미리보기·내보내기, 입력은 서지정보 탭으로 이동)
+ */
+export function References({ part = 'bib' }: { part?: 'bib' | 'list' }) {
   const { dispatch, toast } = useStore();
   const { project, materials: projectMaterials } = useProject();
   const [rel, setRel] = useState('1');
@@ -228,21 +232,68 @@ export function References() {
     toast(`완성된 참고문헌 ${formatted.length}건을 ${kind.toUpperCase()}로 내보냈습니다.${pending.length ? ` 확인 필요 ${pending.length}건은 제외했습니다.` : ''}`);
   }
 
-  if (!project)
-    return (
-      <>
-        <PageHeader title="참고문헌" desc="서지사항을 정리해 학위논문 참고문헌 목록을 만듭니다." />
-        <NeedProject onCreate={nav.newProject} />
-      </>
-    );
+  if (!project) return part === 'list' ? null : <NeedProject onCreate={nav.newProject} />;
+
+  const preview = (
+      <Card
+        title={`참고문헌 목록 미리보기 — ${style}`}
+        extra={
+          <div className="btn-group">
+            {part === 'list' && (
+              <select value={style} onChange={(e) => setStyle(e.target.value as CitationStyle)} aria-label="인용 양식" style={{ width: 'auto' }}>
+                {CITATION_STYLES.map((s) => <option key={s}>{s}</option>)}
+              </select>
+            )}
+            <button className="btn btn-sm" disabled={!ready.length} onClick={() => exportList('txt')}>TXT 내보내기</button>
+            <button className="btn btn-sm" disabled={!ready.length} onClick={() => exportList('html')} title="기울임꼴을 유지합니다 (워드에 붙여넣기용)">
+              HTML 내보내기
+            </button>
+          </div>
+        }
+      >
+        {chosen.length === 0 ? (
+          <Empty>선택된 참고문헌이 없습니다.</Empty>
+        ) : (
+          <>
+            {ready.length === 0 ? (
+              <p className="muted small">완성된 참고문헌이 없습니다. 아래 확인 필요 자료의 서지정보를 입력하세요.</p>
+            ) : (
+              <ol className="ref-list">
+                {formatted.map(({ m, segs }) => (
+                  <li key={m.id}><Citation segs={segs} /></li>
+                ))}
+              </ol>
+            )}
+            {dupes.length > 0 && (
+              <p className="notice">같은 저자·같은 연도 자료가 있습니다: {dupes.join(', ')} — APA 등에서는 연도에 a, b를 붙여 구분하세요 (예: 2024a).</p>
+            )}
+            {pending.length > 0 && (
+              <div className="ref-pending">
+                <span className="field-label">확인 필요 — 목록·내보내기에서 제외됨 ({pending.length}건)</span>
+                <ul>
+                  {pending.map((m) => (
+                    <li key={m.id}>
+                      <span className="warn-tag">확인 필요</span> {m.title}
+                      <span className="muted small"> — {checkBib(m).missing.join(', ')}</span>{' '}
+                      <button className="link small" onClick={() => { if (part === 'list') { nav.go('references'); return; } resetFilters(); setEditId(m.id); }}>입력</button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </>
+        )}
+      </Card>
+  );
+
+  if (part === 'list') return preview;
 
   return (
     <>
-      <PageHeader
-        title="참고문헌"
-        desc={`'${project.name}' 자료의 서지사항을 정리해, 학위논문에 그대로 쓸 참고문헌 목록을 만듭니다. AI 집필의 HWPX 참고문헌에도 이 목록이 들어갑니다.`}
-        badges={<><StatusBadge s="real">서지 입력·서식</StatusBadge><span className="chip chip-strong">완성 {ready.length} · 확인 필요 {pending.length}</span></>}
-      />
+      <div className="section-head">
+        <h2>서지정보 · 참고문헌 후보</h2>
+        <span className="chip chip-strong">완성 {ready.length} · 확인 필요 {pending.length}</span>
+      </div>
 
       <div className="notice">
         KCI 검색이나 논문 PDF로 가져온 자료는 추출된 서지사항이 미리 채워져 있습니다. 자료 유형별 필수 항목(학술지 논문: 저자·연도·제목·학술지명·권·쪽)이 모두 있어야{' '}
@@ -355,50 +406,7 @@ export function References() {
         )}
       </Card>
 
-      <Card
-        title={`참고문헌 목록 미리보기 — ${style}`}
-        extra={
-          <div className="btn-group">
-            <button className="btn btn-sm" disabled={!ready.length} onClick={() => exportList('txt')}>TXT 내보내기</button>
-            <button className="btn btn-sm" disabled={!ready.length} onClick={() => exportList('html')} title="기울임꼴을 유지합니다 (워드에 붙여넣기용)">
-              HTML 내보내기
-            </button>
-          </div>
-        }
-      >
-        {chosen.length === 0 ? (
-          <Empty>선택된 참고문헌이 없습니다.</Empty>
-        ) : (
-          <>
-            {ready.length === 0 ? (
-              <p className="muted small">완성된 참고문헌이 없습니다. 아래 확인 필요 자료의 서지정보를 입력하세요.</p>
-            ) : (
-              <ol className="ref-list">
-                {formatted.map(({ m, segs }) => (
-                  <li key={m.id}><Citation segs={segs} /></li>
-                ))}
-              </ol>
-            )}
-            {dupes.length > 0 && (
-              <p className="notice">같은 저자·같은 연도 자료가 있습니다: {dupes.join(', ')} — APA 등에서는 연도에 a, b를 붙여 구분하세요 (예: 2024a).</p>
-            )}
-            {pending.length > 0 && (
-              <div className="ref-pending">
-                <span className="field-label">확인 필요 — 목록·내보내기에서 제외됨 ({pending.length}건)</span>
-                <ul>
-                  {pending.map((m) => (
-                    <li key={m.id}>
-                      <span className="warn-tag">확인 필요</span> {m.title}
-                      <span className="muted small"> — {checkBib(m).missing.join(', ')}</span>{' '}
-                      <button className="link small" onClick={() => { resetFilters(); setEditId(m.id); }}>입력</button>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
-          </>
-        )}
-      </Card>
+      {preview}
     </>
   );
 }

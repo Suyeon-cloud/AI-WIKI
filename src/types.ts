@@ -270,7 +270,9 @@ export interface Project {
   name: string; // 폴더 이름으로도 사용
   topic: string; // 논문 주제
   keywords: string[];
-  overview: string;
+  overview: string; // 연구 목적·범위
+  /** 연구 문제 (설계 단계, 한 줄에 하나 · 선택) */
+  questions?: string;
   defaultView: string;
   status: ProjectStatus;
   createdAt: string;
@@ -394,13 +396,19 @@ export interface AppState {
   synthesisTrash?: SynthesisTrash[];
 }
 
+/**
+ * 화면 주소(#이름). 연구 절차 5단계: design(설계) → collect(자료 수집·조사, #library 포함) → analysis(자료 분석)
+ * → writing(챕터 집필) → compose(통합 집필). 예전 주소 #references는 자료 수집·조사의 '서지정보' 탭으로 연다.
+ */
 export type PageKey =
   | 'home'
   | 'dashboard'
+  | 'design'
   | 'collect'
   | 'library'
   | 'analysis'
   | 'writing'
+  | 'compose'
   | 'references'
   | 'settings';
 

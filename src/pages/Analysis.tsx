@@ -21,7 +21,6 @@ import { FullTextPanel, fullTextWarnings } from '../components/FullTextPanel';
 import { SectionPicker } from '../components/SectionPicker';
 import { BaseViewField } from '../components/BaseViewField';
 import { TriagePanel } from '../components/TriagePanel';
-import { PdfAcquirePanel } from '../components/PdfAcquirePanel';
 import { SynthesisPanel } from '../components/SynthesisPanel';
 import { addedSincePicks, picksPatch, restorePicks } from '../lib/analysis-picks';
 import { VIEW_STATE_LABEL, checkView, viewBlockReason, viewHash, viewState } from '../lib/base-view';
@@ -41,7 +40,7 @@ import { OutputList } from '../components/Outputs';
 import { useNav } from '../components/ProjectDialog';
 import { useConnections } from '../components/Sidebar';
 
-type Tab = 'all' | 'one' | 'triage' | 'pdf' | 'synth' | 'history';
+type Tab = 'all' | 'one' | 'triage' | 'synth' | 'history';
 
 interface NotesForm {
   myView: string;
@@ -401,7 +400,7 @@ export function Analysis() {
   if (!project)
     return (
       <>
-        <PageHeader title="AI 분석" desc="모은 자료 전체를 AI가 어떻게 판단하는지 확인합니다." />
+        <PageHeader title="자료 분석" desc="모은 자료 전체를 AI가 어떻게 판단하는지 확인합니다." />
         <NeedProject onCreate={nav.newProject} />
       </>
     );
@@ -596,12 +595,12 @@ export function Analysis() {
   return (
     <>
       <PageHeader
-        title="AI 분석"
-        desc="모아 둔 자료를 AI가 내 주제·키워드 기준으로 판단하고 인사이트를 줍니다. (원고 작성은 AI 집필에서)"
+        title="자료 분석"
+        desc="모아 둔 자료를 분류하고, 개별·종합 분석과 비교표·벤다이어그램으로 내 주제·키워드 기준의 인사이트를 얻습니다. 연구 주제·관점은 설계, PDF 원문 확보는 자료 수집·조사, 원고 작성은 챕터 집필에서 합니다."
         badges={<StatusBadge s="ai">{modelLabel(model)}</StatusBadge>}
       />
 
-      <Card title="① 분석 기준 — AI에게 주제와 키워드를 알려 주세요" className="brief-card">
+      <Card title="① 분석 기준 — AI에게 주제와 키워드를 알려 주세요" className="brief-card" extra={<button className="link small" onClick={() => nav.go('design')}>설계에서 연구 주제·목적·문제 보기</button>}>
         <div className="form-grid">
           <label className="span-2">
             분석 주제 <b className="req">*</b>
@@ -651,10 +650,6 @@ export function Analysis() {
         <button role="tab" aria-selected={tab === 'triage'} className={tab === 'triage' ? 'active' : ''} onClick={() => setTab('triage')}>
           <b>자료 분류 · 선별</b>
           <small>핵심·보조 자료 가려내기</small>
-        </button>
-        <button role="tab" aria-selected={tab === 'pdf'} className={tab === 'pdf' ? 'active' : ''} onClick={() => setTab('pdf')}>
-          <b>PDF 원문 확보</b>
-          <small>공개 원문 찾기·등록</small>
         </button>
         <button role="tab" aria-selected={tab === 'synth'} className={tab === 'synth' ? 'active' : ''} onClick={() => setTab('synth')}>
           <b>종합 분석</b>
@@ -796,8 +791,6 @@ export function Analysis() {
           }}
         />
       )}
-
-      {tab === 'pdf' && <PdfAcquirePanel key={project.id} project={project} materials={materials} picked={picked} />}
 
       {tab === 'synth' && <SynthesisPanel key={project.id} project={project} materials={materials} picked={picked} unsavedView={brief.view !== project.defaultView} />}
 

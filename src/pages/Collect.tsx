@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import type { Para } from '../types';
 import { newMaterial, useStore, useProject } from '../store';
 import { PARAS, extractYouTubeId, isValidUrl, ytThumb } from '../lib/utils';
@@ -11,9 +11,13 @@ import { ImportFlow } from '../components/ImportExport';
 import { ObsidianSync } from '../components/ObsidianSync';
 import { useConnections } from '../components/Sidebar';
 import { useNav } from '../components/ProjectDialog';
+import { PdfAcquirePanel } from '../components/PdfAcquirePanel';
+import { restorePicks } from '../lib/analysis-picks';
 import { Library } from './Library';
+import { References } from './References';
 
-type Tab = 'search' | 'pdf' | 'web' | 'youtube' | 'file';
+export type CollectTab = 'search' | 'pdf' | 'web' | 'youtube' | 'file' | 'oa' | 'bib';
+type Tab = CollectTab;
 
 const TABS: { key: Tab; label: string; desc: string }[] = [
   { key: 'search', label: 'KCI 검색', desc: '논문을 찾아 체크해 가져오기' },
@@ -21,6 +25,8 @@ const TABS: { key: Tab; label: string; desc: string }[] = [
   { key: 'web', label: '웹 자료', desc: 'URL과 제목으로 등록' },
   { key: 'youtube', label: 'YouTube', desc: '영상 링크 등록' },
   { key: 'file', label: 'Markdown · 파일', desc: '.md · .txt · 백업 JSON' },
+  { key: 'oa', label: 'PDF 원문 확보', desc: '공개 원문 찾기 · Drive 보관' },
+  { key: 'bib', label: '서지정보', desc: '서지사항 확인·입력' },
 ];
 
 const splitKeywords = (s: string) =>
@@ -58,12 +64,15 @@ function CommonFields({ kw, setKw, para, setPara, rel, setRel }: { kw: string; s
   );
 }
 
-export function Collect() {
+/** 2단계 자료 수집·조사: 검색·등록 · 공개 원문(PDF)·Drive · 서지정보, 아래에 라이브러리 (같은 화면) */
+export function Collect({ initialTab = 'search' }: { initialTab?: CollectTab }) {
   const { dispatch, toast } = useStore();
   const { project, materials } = useProject();
   const nav = useNav();
   const c = useConnections();
-  const [tab, setTab] = useState<Tab>('search');
+  const [tab, setTab] = useState<Tab>(initialTab);
+  // PDF 원문 확보 대상 = 자료 분석의 분석 대상(프로젝트에 저장된 선택, 정한 적 없으면 전체)과 같은 기준
+  const oaPicked = useMemo(() => (project ? restorePicks(project, materials).picked : new Set<string>()), [project, materials]);
   const [kw, setKw] = useState('');
   const [para, setPara] = useState<Para>('Resources');
   const [rel, setRel] = useState(3);
@@ -77,7 +86,7 @@ export function Collect() {
   if (!project)
     return (
       <>
-        <PageHeader title="자료 수집" desc="프로젝트 폴더에 연구자료를 모읍니다." />
+        <PageHeader title="자료 수집 · 조사" desc="프로젝트 폴더에 연구자료를 모읍니다." />
         <NeedProject onCreate={nav.newProject} />
         <Library embedded />
       </>
@@ -113,8 +122,8 @@ export function Collect() {
   return (
     <>
       <PageHeader
-        title="자료 수집"
-        desc={`KCI 논문·웹·YouTube·파일에서 새 연구자료를 '${project.name}' 폴더에 모읍니다. Drive·Obsidian에 보관된 기존 자료는 아래 '연동 저장소에서 가져오기'를 이용하세요.`}
+        title="자료 수집 · 조사"
+        desc={`KCI 논문·웹·YouTube·파일에서 새 연구자료를 '${project.name}' 폴더에 모으고, 공개 원문(PDF)·서지정보를 정리합니다. Drive·Obsidian에 보관된 기존 자료는 아래 '연동 저장소에서 가져오기'를 이용하세요.`}
         badges={<span className="chip chip-strong">현재 폴더 자료 {materials.length}건</span>}
       />
 
@@ -200,6 +209,12 @@ export function Collect() {
           <ImportFlow label="파일 선택" />
         </Card>
       )}
+
+      {/* 자료 분석에 있던 'PDF 원문 확보'를 수집·조사 단계로 옮김 (기능·대상 기준 동일) */}
+      {tab === 'oa' && <PdfAcquirePanel key={project.id} project={project} materials={materials} picked={oaPicked} />}
+
+      {/* 예전 '참고문헌' 화면의 서지정보 입력 부분 (참고문헌 목록·내보내기는 통합 집필) */}
+      {tab === 'bib' && <References part="bib" />}
 
       <section className="store-section">
         <div className="store-head">
