@@ -147,3 +147,9 @@ export function checkCitations(chapters: ThesisChapter[], materials: Material[],
 
   return { citations, unmatched, needsCheck, citedNotInRefs, refsNotCited, aiMismatch };
 }
+
+/** 본문(장·캡션)에서 한 자료로 확정된 인용의 자료 id (후보가 여럿인 인용은 넣지 않음) */
+export function citedMaterialIds(chapters: ThesisChapter[], materials: Material[]): Set<string> {
+  const citations = chapters.flatMap((ch) => extractCitations(ch.text, ch.id).map((c) => matchCitation(c, materials)));
+  return new Set(citations.filter((c) => c.status === 'matched').flatMap((c) => c.ids));
+}

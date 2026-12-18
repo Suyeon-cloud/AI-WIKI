@@ -18,6 +18,7 @@ import { nextRecoveryAcks, recoveryAckKey, recoveryKey, visibleRecovery, type Re
 import { checkCitations, extractCitations, matchCitation } from '../src/lib/cite-check';
 import { normalizeAiOutput, normalizeEvent, normalizeProject, normalizeThesis } from '../src/lib/projects';
 import { LEGACY_PAGES, NAV, navKeyOf, pageOfHash } from '../src/lib/nav';
+import { REF_GROUP_ORDER, groupReferences, planReferences } from '../src/lib/reference-list';
 import { checkView, viewBlockReason, viewHash, viewState } from '../src/lib/base-view';
 import { TRIAGE_BATCH, TRIAGE_BATCH_INPUT_TOKENS, effectiveTriage, filterTriage, finalOnStaleView, finalSelectedIds, matchTriage, needsRejudge, parseTriageBatch, perCallOverLimit, planTriage, reviewNeeded, runTriage, triageSource, triageSummary, triageViewState, withAiTriage, withFinalTriage, withResearcherEdit, withoutFinalTriage, type TriageGenerate } from '../src/lib/triage';
 import type { TriageAi } from '../src/types';
@@ -43,7 +44,7 @@ import { DEFAULT_COST, costUsd, estimate, normCost, usageCost } from '../src/lib
 import { thesisContext } from '../src/lib/prompts';
 import { PAPER_MAX_TOKENS, autoSectionIds, cacheHit, collectionRequest, compactBlock, finishPaper, paperCacheKey, paperRequest, writingEvidence } from '../src/lib/paper-analysis';
 import { planTranscriptEnrich, summarizeTranscript, transcriptPatch, type YtField } from '../src/lib/yt-enrich';
-import { buildThesisHwpx, colWidths, splitTallRows, thesisXml, zipStore, type HwpxFigure, type ThesisDoc } from '../src/lib/hwpx';
+import { buildThesisHwpx, figureListOrder, colWidths, splitTallRows, thesisXml, zipStore, type HwpxFigure, type ThesisDoc } from '../src/lib/hwpx';
 import sampleThesis from '../.claude/skills/hufs-thesis-writing/examples/sample-thesis.json';
 import type { Analysis, AppState, FullTextInfo, Bib, CompareCard, Material, Project, SynthesisDoc, ThesisChapter, ThesisFigure } from '../src/types';
 import { claimSupport, effectiveResult, emptyResult, newSynthesisDoc, normClaim, normCompare, normSynthesisDoc, orphanPaths, rehomeSyntheses, revertClaimEdit, setClaimEdit, synthesisCriteria, synthesisPath, synthesisState, trashProjectSyntheses } from '../src/lib/synthesis';
@@ -2698,7 +2699,7 @@ async function hwpxFigureTests() {
   // 목차 (쪽 번호 없음)
   const iT = texts.indexOf('표 목 차');
   const iG = texts.indexOf('그 림 목 차');
-  ok(iT > texts.indexOf('목    차') && iG > iT && texts.slice(iT + 1, iG).join('|') === '[표 Ⅱ-1] 선행연구 비교 (홍길동, 2021)|[표 Ⅰ-1] 참조 없는 표' && texts[iG + 1] === '[그림 Ⅱ-1] 주제 교집합' && !texts.slice(iT, iG + 3).some((t) => /\d+\s*$|·{3,}|\.{3,}/.test(t.replace(/Ⅱ-\d|Ⅰ-\d/g, ''))), '표 목차·그림 목차: 번호·캡션만 (쪽 번호·점선 없음)');
+  ok(iT > texts.indexOf('목    차') && iG > iT && texts.slice(iT + 1, iG).join('|') === '[표 Ⅰ-1] 참조 없는 표|[표 Ⅱ-1] 선행연구 비교 (홍길동, 2021)' && texts[iG + 1] === '[그림 Ⅱ-1] 주제 교집합' && !texts.slice(iT, iG + 3).some((t) => /\d+\s*$|·{3,}|\.{3,}/.test(t.replace(/Ⅱ-\d|Ⅰ-\d/g, ''))), '표 목차·그림 목차: 번호순(Ⅰ장 → Ⅱ장) · 번호·캡션만 (쪽 번호·점선 없음)');
   // 각주와 함께
   ok(sec.includes('<hp:footNote number="1"') && sec.includes('각주 내용.'), '표·그림이 있어도 각주 유지');
   // XML 짝 맞춤
@@ -2982,6 +2983,7 @@ async function reattachPdfTests() {
   await reattachPdfTests();
   await outputLimitTests();
   researchStepTests();
+  referenceOrderTests();
   console.log(`\n${failed ? '실패' : '모두 통과'}: ${passed}건 통과, ${failed}건 실패`);
   process.exit(failed ? 1 : 0);
 })().catch((e) => {
@@ -3104,4 +3106,65 @@ function researchStepTests() {
   ok(normalizeProject({ ...base, questions: '연구 문제 1\n연구 문제 2' })!.questions === '연구 문제 1\n연구 문제 2', '설계: 연구 문제 저장·복원');
   const old = normalizeProject(base)!;
   ok(!('questions' in old) && old.overview === '목적' && old.defaultView === '관점', '연구 문제가 없던 기존 프로젝트는 그대로 (빈 필드 추가 없음)');
+}
+
+
+/** 17-31. 참고문헌 유형별 정렬 · 미리보기=HWPX 기준 통일 · 표·그림 목차 번호순 */
+function referenceOrderTests() {
+  section('17-31. 참고문헌 유형별 묶음(학위→학술지→단행본→웹) · 출력 기준 통일 · 표·그림 목차 번호순');
+  const mk = (id: string, type: string | undefined, author: string, year: string, extra: Record<string, unknown> = {}, bib: Record<string, unknown> = {}) =>
+    normalizeMaterial({ id, title: `제목 ${id}`, sourceType: 'PDF', createdAt: '2026-11-01T00:00:00.000Z', projectId: 'PR',
+      bib: { ...(type ? { type } : {}), author, authors: [author], year, publisher: '출판사', container: '학술지', volume: '1', pages: '1-10', degree: '석사', url: 'https://example.org/x', ...bib }, ...extra })!;
+  const ms = [
+    mk('w1', 'web', '하웹', '2023'),
+    mk('j2', 'journal', '나학술', '2022'),
+    mk('b1', 'book', '가단행', '2020'),
+    mk('t1', 'thesis', '다학위', '2021'),
+    mk('j1', 'journal', '가학술', '2019'),
+    mk('j3', 'journal', 'Kim, Minji', '2018'),
+    mk('r1', 'report', '라보고', '2017'),
+    mk('v1', 'video', '마영상', '2024'),
+    mk('c1', 'chapter', '바편저', '2016', {}, { editors: ['편집자'] }),
+  ];
+  ok(ms.every((m) => checkBib(m).complete), '시험 자료 서지 완성');
+  const g = groupReferences(ms, 'APA 7');
+  eq(g.map((x) => x.label), ['학위논문', '학술지논문', '단행본', '웹자료', '편저 수록 장', '보고서·기관 자료', '영상 자료'], '유형 순서: 학위논문 → 학술지논문 → 단행본 → 웹자료, 그 밖의 유형은 자기 소제목으로 뒤에');
+  eq(g.find((x) => x.label === '학술지논문')!.items.map((m) => m.id), sortForStyle(ms.filter((m) => m.bib?.type === 'journal'), 'APA 7').map((m) => m.id), '유형 안은 기존 인용 양식의 저자명·연도순');
+  eq(g.reduce((n, x) => n + x.items.length, 0), ms.length, '어떤 유형도 빠지지 않음 (강제 변환 없음)');
+  eq(groupReferences([ms[0], ms[1]], 'APA 7').map((x) => x.label), ['학술지논문', '웹자료'], '빈 유형 소제목 생략');
+  ok(REF_GROUP_ORDER.length === 7, '기존 서지 유형 7종 모두 소제목이 있음');
+  // 출력 기준: 본문 인용 ∪ 포함 표시, 서지 완성만 · 설정은 바꾸지 않음
+  const cited = mk('cA', 'journal', '홍길동', '2020');
+  const marked = mk('mB', 'book', '이몽룡', '2019', { citationIncluded: true });
+  const markedBad = mk('mC', 'journal', '성춘향', '2018', { citationIncluded: true }, { volume: '' });
+  const citedBad = mk('cD', 'journal', '변학도', '2017', {}, { pages: '' });
+  const basisOnly = mk('bE', 'journal', '방자', '2016');
+  const pool = [cited, marked, markedBad, citedBad, basisOnly];
+  const chapters = [{ id: 'c1', title: 'Ⅰ. 서론', sections: [], text: '선행연구(홍길동, 2020)와 변학도(2017)를 검토한다.' }];
+  const before = JSON.stringify(pool);
+  const plan = planReferences({ materials: pool, chapters, basisIds: new Set(['bE', 'cA']), grouped: true });
+  eq(plan.included.map((m) => m.id).sort(), ['cA', 'mB'], '목록 = 본문 인용(서지 완성) + 포함 표시(서지 완성)');
+  eq(plan.pending.map((p) => `${p.material.id}:${p.issue}`).sort(), ['cD:본문 인용 · 서지 미완성', 'mC:포함 설정 · 서지 미완성'], '불완전 서지는 목록에서 빼고 경고 (본문 인용·포함 설정 구분)');
+  eq(plan.citedNotMarked.map((m) => m.id), ['cA'], '본문 인용됐지만 포함 표시 없는 자료 안내');
+  eq(plan.basisOnly.map((m) => m.id), ['bE'], '근거 자료지만 인용·표시 모두 없는 자료는 빼고 안내');
+  ok(JSON.stringify(pool) === before && !cited.citationIncluded, '참고문헌 포함 표시·서지정보는 자동으로 바꾸지 않음');
+  eq(plan.groups.map((x) => x.label), ['학술지논문', '단행본'], '학위논문 출력: 유형별 소제목');
+  const jplan = planReferences({ materials: pool, chapters, basisIds: new Set(), grouped: false });
+  ok(jplan.groups.length === 1 && jplan.groups[0].label === '' && jplan.included.map((m) => m.id).join() === sortForStyle([cited, marked], 'APA 7').map((m) => m.id).join(), '학술지 원고: 소제목 없이 기존처럼 저자명·연도순 (APA 7 유지)');
+  const rep = checkCitations(chapters, pool, new Set(plan.included.map((m) => m.id)), new Set(pool.map((m) => m.id)));
+  ok(rep.citedNotInRefs.length === 1 && rep.citedNotInRefs[0].material.id === 'cD' && rep.citedNotInRefs[0].reason === '서지 미완성', '인용 점검도 같은 목록 기준 (인용됐는데 빠진 자료 = 서지 미완성)');
+  // HWPX: 학위논문은 유형별 소제목 + 항목, 학술지는 이전과 같은 평면 목록
+  const docBase = { degree: '석사', titleKo: '제목', subtitle: '', titleEn: '', department: '학과', departmentEn: '', student: '홍길동', studentEn: '', advisor: '지도', year: '2026', month: '12', chapters: [{ title: 'Ⅰ. 서론', text: '본문' }] } as unknown as ThesisDoc;
+  const texts = (xml: string) => [...xml.matchAll(/<hp:t>([^<]*)<\/hp:t>/g)].map((m) => m[1]);
+  const th = texts(thesisXml({ ...docBase, docType: '학위논문', references: ['가 2019', '나 2020'], referenceGroups: [{ heading: '학술지논문', items: ['가 2019'] }, { heading: '단행본', items: ['나 2020'] }] }).section);
+  const at = th.lastIndexOf('참 고 문 헌');
+  eq(th.slice(at + 1, at + 5), ['학술지논문', '가 2019', '단행본', '나 2020'], 'HWPX 학위논문: 유형별 소제목 → 항목');
+  const flat = texts(thesisXml({ ...docBase, docType: '학위논문', references: ['가 2019', '나 2020'] }).section);
+  eq(flat.slice(flat.lastIndexOf('참 고 문 헌') + 1, flat.lastIndexOf('참 고 문 헌') + 3), ['가 2019', '나 2020'], '소제목 정보가 없으면 이전과 같은 출력 (기존 원고 호환)');
+  const jx = texts(thesisXml({ ...docBase, docType: '학술지논문', references: ['가 2019', '나 2020'] }).section);
+  eq(jx.slice(jx.lastIndexOf('참고문헌') + 1, jx.lastIndexOf('참고문헌') + 3), ['가 2019', '나 2020'], 'HWPX 학술지: 기존 평면 목록 유지');
+  // 표·그림 목차 순서
+  const f = (label: string, chapter: number) => ({ kind: '표' as const, label, caption: label, chapter, source: '' });
+  eq(figureListOrder([f('표 Ⅲ-1', 2), f('표 Ⅱ-2', 1), f('표 Ⅰ-1', 0), f('표 Ⅱ-1', 1), f('표 Ⅱ-10', 1)]).map((x) => x.label), ['표 Ⅰ-1', '표 Ⅱ-1', '표 Ⅱ-2', '표 Ⅱ-10', '표 Ⅲ-1'], '표 목차: 장 순서 → 번호순 (10은 2 뒤)');
+  eq(figureListOrder([f('표 3', 2), f('표 1', 0), f('표 2', 1)]).map((x) => x.label), ['표 1', '표 2', '표 3'], '장 번호 없는 번호도 번호순');
 }

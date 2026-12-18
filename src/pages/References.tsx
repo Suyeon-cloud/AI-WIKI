@@ -15,12 +15,12 @@ import {
   sameAuthorYear,
   segsToHtml,
   segsToText,
-  sortForStyle,
   type BibField,
   type CitationStyle,
   type Seg,
 } from '../lib/citation';
 import { Card, Empty, MaterialType, NeedProject, Relevance } from '../components/ui';
+import { groupReferences } from '../lib/reference-list';
 import { matchBibQuery, matchRefType, type RefTypeFilter } from '../lib/bib-search';
 import { useProject } from '../store';
 import { useNav } from '../components/ProjectDialog';
@@ -177,10 +177,11 @@ function BibEditor({ m, style, onClose }: { m: Material; style: CitationStyle; o
 }
 
 /**
- * 참고문헌. part='bib': 자료 수집·조사의 '서지정보' 탭 (후보·서지 입력·목록 미리보기 전체),
- * part='list': 통합 집필의 참고문헌 목록 (미리보기·내보내기, 입력은 서지정보 탭으로 이동)
+ * 서지정보 · 참고문헌 후보 (자료 수집·조사의 '서지정보' 탭).
+ * 미리보기는 '참고문헌 포함' 표시 자료를 유형별(학위논문 → 학술지논문 → 단행본 → 웹자료 …)로 묶어 보여 준다.
+ * 논문에 실제로 들어가는 최종 목록(본문 인용 포함)은 통합 집필에서 확인한다.
  */
-export function References({ part = 'bib' }: { part?: 'bib' | 'list' }) {
+export function References() {
   const { dispatch, toast } = useStore();
   const { project, materials: projectMaterials } = useProject();
   const [rel, setRel] = useState('1');
@@ -215,35 +216,32 @@ export function References({ part = 'bib' }: { part?: 'bib' | 'list' }) {
     setQ('');
   };
   const chosen = state.materials.filter((m) => m.citationIncluded);
-  const ready = sortForStyle(chosen.filter((m) => checkBib(m).complete), style);
+  const groups = groupReferences(chosen.filter((m) => checkBib(m).complete), style);
+  const ready = groups.flatMap((g) => g.items);
   const pending = chosen.filter((m) => !checkBib(m).complete);
   const dupes = sameAuthorYear(ready);
   const formatted = ready.map((m) => ({ m, segs: formatCitation(m, style)! }));
+  const fmtGroups = groups.map((g) => ({ label: g.label, rows: g.items.map((m) => ({ m, segs: formatCitation(m, style)! })) }));
 
   function exportList(kind: 'txt' | 'html') {
     const stamp = new Date().toISOString().slice(0, 10);
-    if (kind === 'txt') downloadFile(`references-${stamp}.txt`, formatted.map((x) => segsToText(x.segs)).join('\n'), 'text/plain');
+    if (kind === 'txt') downloadFile(`references-${stamp}.txt`, fmtGroups.map((g) => [g.label, ...g.rows.map((x) => segsToText(x.segs))].join('\n')).join('\n\n'), 'text/plain');
     else
       downloadFile(
         `references-${stamp}.html`,
-        `<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>참고문헌</title><style>body{font-family:'Times New Roman','Batang',serif;max-width:760px;margin:40px auto;line-height:1.8}p{padding-left:2em;text-indent:-2em;margin:0 0 .6em}</style></head><body><h1>참고문헌 (${escapeHtml(style)})</h1>\n${formatted.map((x) => `<p>${segsToHtml(x.segs)}</p>`).join('\n')}\n</body></html>`,
+        `<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>참고문헌</title><style>body{font-family:'Times New Roman','Batang',serif;max-width:760px;margin:40px auto;line-height:1.8}p{padding-left:2em;text-indent:-2em;margin:0 0 .6em}</style></head><body><h1>참고문헌 (${escapeHtml(style)})</h1>\n${fmtGroups.map((g) => `<h2>${escapeHtml(g.label)}</h2>\n${g.rows.map((x) => `<p>${segsToHtml(x.segs)}</p>`).join('\n')}`).join('\n')}\n</body></html>`,
         'text/html',
       );
     toast(`완성된 참고문헌 ${formatted.length}건을 ${kind.toUpperCase()}로 내보냈습니다.${pending.length ? ` 확인 필요 ${pending.length}건은 제외했습니다.` : ''}`);
   }
 
-  if (!project) return part === 'list' ? null : <NeedProject onCreate={nav.newProject} />;
+  if (!project) return <NeedProject onCreate={nav.newProject} />;
 
   const preview = (
       <Card
         title={`참고문헌 목록 미리보기 — ${style}`}
         extra={
           <div className="btn-group">
-            {part === 'list' && (
-              <select value={style} onChange={(e) => setStyle(e.target.value as CitationStyle)} aria-label="인용 양식" style={{ width: 'auto' }}>
-                {CITATION_STYLES.map((s) => <option key={s}>{s}</option>)}
-              </select>
-            )}
             <button className="btn btn-sm" disabled={!ready.length} onClick={() => exportList('txt')}>TXT 내보내기</button>
             <button className="btn btn-sm" disabled={!ready.length} onClick={() => exportList('html')} title="기울임꼴을 유지합니다 (워드에 붙여넣기용)">
               HTML 내보내기
@@ -258,11 +256,16 @@ export function References({ part = 'bib' }: { part?: 'bib' | 'list' }) {
             {ready.length === 0 ? (
               <p className="muted small">완성된 참고문헌이 없습니다. 아래 확인 필요 자료의 서지정보를 입력하세요.</p>
             ) : (
-              <ol className="ref-list">
-                {formatted.map(({ m, segs }) => (
-                  <li key={m.id}><Citation segs={segs} /></li>
-                ))}
-              </ol>
+              fmtGroups.map((g) => (
+                <div key={g.label}>
+                  <b className="small">{g.label} ({g.rows.length})</b>
+                  <ol className="ref-list">
+                    {g.rows.map(({ m, segs }) => (
+                      <li key={m.id}><Citation segs={segs} /></li>
+                    ))}
+                  </ol>
+                </div>
+              ))
             )}
             {dupes.length > 0 && (
               <p className="notice">같은 저자·같은 연도 자료가 있습니다: {dupes.join(', ')} — APA 등에서는 연도에 a, b를 붙여 구분하세요 (예: 2024a).</p>
@@ -275,7 +278,7 @@ export function References({ part = 'bib' }: { part?: 'bib' | 'list' }) {
                     <li key={m.id}>
                       <span className="warn-tag">확인 필요</span> {m.title}
                       <span className="muted small"> — {checkBib(m).missing.join(', ')}</span>{' '}
-                      <button className="link small" onClick={() => { if (part === 'list') { nav.go('references'); return; } resetFilters(); setEditId(m.id); }}>입력</button>
+                      <button className="link small" onClick={() => { resetFilters(); setEditId(m.id); }}>입력</button>
                     </li>
                   ))}
                 </ul>
@@ -286,7 +289,6 @@ export function References({ part = 'bib' }: { part?: 'bib' | 'list' }) {
       </Card>
   );
 
-  if (part === 'list') return preview;
 
   return (
     <>

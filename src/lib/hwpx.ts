@@ -33,6 +33,8 @@ export interface ThesisDoc {
   keywordsEn?: string;
   chapters: { title: string; text: string }[];
   references: string[];
+  /** 유형별 소제목이 있는 참고문헌 (학위논문). 있으면 references 대신 이 순서·소제목으로 출력 */
+  referenceGroups?: { heading: string; items: string[] }[];
   /** 없으면 학위논문 */
   docType?: '학위논문' | '학술지논문';
   journal?: string;
@@ -368,12 +370,28 @@ function withFigures(ps: Para[], figs: HwpxFigure[], bins: Map<HwpxFigure, strin
   return [...out, ...tail];
 }
 
+/** 표·그림 목차 순서: 배치한 장 순서 → 번호(label 끝 숫자) 순. 같은 값이면 원래 순서 유지 */
+export const figureListOrder = (figs: HwpxFigure[]): HwpxFigure[] => {
+  const seq = (f: HwpxFigure) => Number(/(\d+)\s*$/.exec(f.label)?.[1] ?? Number.MAX_SAFE_INTEGER);
+  return figs.map((f, i) => ({ f, i })).sort((a, b) => a.f.chapter - b.f.chapter || seq(a.f) - seq(b.f) || a.i - b.i).map((x) => x.f);
+};
+
+/** 참고문헌 문단: 유형별 소제목이 있으면 소제목(굵게) 뒤에 항목, 없으면 이전처럼 항목만 */
+function referenceParas(d: ThesisDoc): Para[] {
+  if (!d.referenceGroups?.length) return d.references.map((r) => ({ text: r, char: 'body', para: 'ref', role: 'reference' }) as Para);
+  return d.referenceGroups.filter((g) => g.items.length).flatMap((g) => [
+    ...(g.heading ? [{ text: g.heading, char: 'bold', para: 'left', keep: true } as Para] : []),
+    ...g.items.map((r) => ({ text: r, char: 'body', para: 'ref', role: 'reference' }) as Para),
+  ]);
+}
+
 /** 표 목차·그림 목차 (학위논문). 쪽 번호는 한글에서 확인해야 하므로 넣지 않는다 */
 function figureListParas(d: ThesisDoc): Para[] {
   const figs = d.figures ?? [];
   const out: Para[] = [];
   for (const kind of ['표', '그림'] as const) {
-    const xs = figs.filter((f) => f.kind === kind);
+    // 본문 번호순 (장 순서 → 장 안 번호). 캡션·번호는 본문과 같은 label을 그대로 쓴다
+    const xs = figureListOrder(figs.filter((f) => f.kind === kind));
     if (!xs.length) continue;
     out.push({ text: kind === '표' ? '표 목 차' : '그 림 목 차', char: 'chapter', para: 'chapter', pageBreak: true });
     for (const f of xs) out.push({ text: `[${f.label}] ${f.caption}`, char: 'body', para: 'left' });
@@ -412,7 +430,7 @@ export function thesisParagraphs(d: ThesisDoc, bins: Map<HwpxFigure, string> = n
   });
   // 참고문헌
   ps.push({ text: '참 고 문 헌', char: 'chapter', para: 'chapter', pageBreak: true });
-  for (const r of d.references) ps.push({ text: r, char: 'body', para: 'ref', role: 'reference' });
+  ps.push(...referenceParas(d));
   // ABSTRACT (서식 7)
   if (d.abstractEn?.trim()) {
     ps.push({ text: 'ABSTRACT', char: 'chapter', para: 'chapter', pageBreak: true });

@@ -214,7 +214,7 @@ export function Collect({ initialTab = 'search' }: { initialTab?: CollectTab }) 
       {tab === 'oa' && <PdfAcquirePanel key={project.id} project={project} materials={materials} picked={oaPicked} />}
 
       {/* 예전 '참고문헌' 화면의 서지정보 입력 부분 (참고문헌 목록·내보내기는 통합 집필) */}
-      {tab === 'bib' && <References part="bib" />}
+      {tab === 'bib' && <References />}
 
       <section className="store-section">
         <div className="store-head">

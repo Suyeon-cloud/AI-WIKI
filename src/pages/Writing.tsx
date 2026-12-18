@@ -11,7 +11,7 @@ import { estimateTokens, queryTerms, type FullTextDoc } from '../lib/fulltext';
 import { loadFullText } from '../lib/fulltext-store';
 import { compactBlock, writingEvidence } from '../lib/paper-analysis';
 import { buildThesisHwpx, sectionsOf, type HwpxFigure, type HwpxTemplate, type ThesisDoc } from '../lib/hwpx';
-import { checkBib, formatCitation, segsToText, sortForStyle } from '../lib/citation';
+import { checkBib, formatCitation, segsToText } from '../lib/citation';
 import { checkCitations, type CiteReport } from '../lib/cite-check';
 import { checkFootnotes } from '../lib/footnotes';
 import { downloadFile, safeFileName, uid } from '../lib/utils';
@@ -26,7 +26,7 @@ import { ChapterRecsCard, FiguresCard, SynthesisLinkCard, useInsertAtCursor, use
 import { figureRefsBlock, synthesisWritingBlock } from '../lib/writing-link';
 import { captionChapters, compactCompareRows, figureNumbers, figureSource, pngSize, resolveRefs, tableRowsOf } from '../lib/figures';
 import { svgToPng } from '../components/SynthesisVisuals';
-import { References } from './References';
+import { planReferences, type ReferencePlan } from '../lib/reference-list';
 
 /** 스킬 파일의 frontmatter를 뺀 본문 = AI 집필 시스템 지침 */
 const SKILL = SKILL_MD.replace(/^---[\s\S]*?---\s*/, '');
@@ -91,10 +91,15 @@ export function Writing({ mode = 'chapters' }: { mode?: WritingMode }) {
   }, [project?.id]);
 
   const basis = useMemo(() => materials.filter((m) => t?.materialIds.includes(m.id)), [materials, t?.materialIds]);
-  // 인용 점검: 참고문헌 = 출력에 들어가는 목록(근거 자료 중 서지 완성)과 같은 기준
+  // 참고문헌 목록: 통합 집필 미리보기와 HWPX 출력이 같은 기준 (본문 인용 ∪ 참고문헌 포함 표시, 서지 완성만)
+  const refPlan = useMemo(
+    () => (t ? planReferences({ materials, chapters: [...t.chapters, ...captionChapters(t.figures ?? [])], basisIds: new Set(basis.map((m) => m.id)), grouped: t.docType !== '학술지논문' }) : null),
+    [t?.chapters, t?.figures, t?.docType, materials, basis],
+  );
+  // 인용 점검: 참고문헌 = 출력에 들어가는 목록과 같은 기준. 인용된 자료는 근거 자료가 아니어도 목록에 들어가므로, 빠졌다면 이유는 서지 미완성
   const citeReport = useMemo(
-    () => (t ? checkCitations([...t.chapters, ...captionChapters(t.figures ?? [])], materials, new Set(basis.filter((m) => checkBib(m).complete).map((m) => m.id)), new Set(basis.map((m) => m.id))) : null),
-    [t?.chapters, t?.figures, materials, basis],
+    () => (t && refPlan ? checkCitations([...t.chapters, ...captionChapters(t.figures ?? [])], materials, new Set(refPlan.included.map((m) => m.id)), new Set(materials.map((m) => m.id))) : null),
+    [t?.chapters, t?.figures, materials, basis, refPlan],
   );
   const link = useSynthesisLink(project ?? null, materials, t ?? null, state.syntheses ?? []);
   const editor = useInsertAtCursor();
@@ -262,8 +267,9 @@ ${others ? `[이미 쓴 다른 장 (앞부분)]\n${others}\n` : ''}
     }
   }
 
-  const refs = sortForStyle(basis.filter((m) => checkBib(m).complete), 'APA 7');
-  const missingBib = basis.filter((m) => !checkBib(m).complete);
+  const plan = refPlan!;
+  const refs = plan.included;
+  const missingBib = plan.pending;
 
   const figNums = figureNumbers(t.chapters, t.figures ?? [], t.docType ?? '학위논문');
   const withNumbers = (text: string) => resolveRefs(text, figNums, t!.figures ?? []);
@@ -287,6 +293,7 @@ ${others ? `[이미 쓴 다른 장 (앞부분)]\n${others}\n` : ''}
       keywordsEn: t!.keywordsEn,
       chapters: t!.chapters.map((c) => ({ title: c.title, text: withNumbers(c.text) })),
       references: refs.map(refLine),
+      ...(plan.grouped ? { referenceGroups: plan.groups.map((g) => ({ heading: g.label, items: g.items.map(refLine) })) } : {}),
       docType: t!.docType ?? '학위논문',
       journal: t!.journalName,
       affiliation: t!.affiliation,
@@ -338,7 +345,7 @@ ${others ? `[이미 쓴 다른 장 (앞부분)]\n${others}\n` : ''}
       createdAt: new Date().toISOString(),
       model: aiModelLabel(aiWritingModel()),
       viewHash: viewHash(project!.defaultView),
-      content: `# ${title}\n\n${t!.chapters.map((c) => `## ${c.title}\n\n${withNumbers(c.text)}`).join('\n\n')}\n\n## 참고문헌\n${refs.map((m) => `- ${refLine(m)}`).join('\n')}`,
+      content: `# ${title}\n\n${t!.chapters.map((c) => `## ${c.title}\n\n${withNumbers(c.text)}`).join('\n\n')}\n\n## 참고문헌\n${plan.groups.map((g) => `${g.label ? `### ${g.label}\n` : ''}${g.items.map((m) => `- ${refLine(m)}`).join('\n')}`).join('\n\n')}`,
       materialIds: basis.map((m) => m.id),
     };
     if (!toDrive) {
@@ -504,7 +511,7 @@ ${others ? `[이미 쓴 다른 장 (앞부분)]\n${others}\n` : ''}
           </Card>
           {citeReport && <CiteCheckCard report={citeReport} chapters={[...t.chapters, ...captionChapters(t.figures ?? [])]} onFix={() => nav.go('references')} />}
           <FootnoteCard chapters={t.chapters} />
-          <References part="list" />
+          <ReferencePlanCard plan={plan} onFix={() => nav.go('references')} />
           <Card title={isJournal ? '출력 — 학술지 투고 원고 HWPX' : '출력 — 한국외대 학위논문 서식 HWPX'}>
             <ol className="export-steps">
               {isJournal ? (
@@ -518,7 +525,7 @@ ${others ? `[이미 쓴 다른 장 (앞부분)]\n${others}\n` : ''}
                   <li>국문초록 · 목차 · 본문 {t.chapters.length}개 장</li>
                 </>
               )}
-              <li>참고문헌 {refs.length}건 (APA 7, 국문→외국 문헌 순){missingBib.length > 0 && <span className="warn-tag">서지 미완성 {missingBib.length}건 제외 — <button className="link small" onClick={() => nav.go('references')}>참고문헌에서 보완</button></span>}</li>
+              <li>참고문헌 {refs.length}건 (APA 7, {plan.grouped ? '유형별: 학위논문 → 학술지논문 → 단행본 → 웹자료, 유형 안 저자명·연도순' : '저자명·연도순'}){missingBib.length > 0 && <span className="warn-tag">서지 미완성 {missingBib.length}건 제외 — <button className="link small" onClick={() => nav.go('references')}>서지정보에서 보완</button></span>}</li>
               {isJournal ? <li>영문 제목 · Abstract · Keywords · A4 지면, 좌우 3cm, 쪽 번호 아래 가운데</li> : <li>ABSTRACT · 19×26cm 지면, 좌 3cm · 우 2cm, 쪽 번호 아래 가운데</li>}
               {tpl && <li>양식: {tpl.label}</li>}
             </ol>
@@ -651,6 +658,45 @@ ${others ? `[이미 쓴 다른 장 (앞부분)]\n${others}\n` : ''}
         </div>
       </div>
     </>
+  );
+}
+
+/** 통합 집필 참고문헌 미리보기 — HWPX에 들어가는 목록 그대로 (같은 plan) */
+function ReferencePlanCard({ plan, onFix }: { plan: ReferencePlan; onFix: () => void }) {
+  const text = () => plan.groups.map((g) => [g.label, ...g.items.map(refLine)].filter(Boolean).join('\n')).join('\n\n');
+  return (
+    <Card
+      title={`참고문헌 (HWPX 출력 목록 · ${plan.included.length}건)`}
+      extra={<button className="btn btn-sm" disabled={!plan.included.length} onClick={() => downloadFile(`references-${new Date().toISOString().slice(0, 10)}.txt`, text(), 'text/plain')}>TXT 내보내기</button>}
+    >
+      <p className="muted small">
+        기준: 본문에서 확인된 인용 + 서지정보 탭에서 ‘참고문헌 포함’으로 표시한 자료 중 서지가 완성된 자료 · APA 7
+        {plan.grouped ? ' · 학위논문 → 학술지논문 → 단행본 → 웹자료 (그 밖의 유형은 뒤에 따로), 유형 안 저자명·연도순' : ' · 저자명·연도순 (학술지 투고 원고 형식)'}
+      </p>
+      {plan.included.length === 0 ? (
+        <Empty>출력할 참고문헌이 없습니다. 본문에 인용하거나 서지정보 탭에서 ‘참고문헌 포함’을 표시하세요.</Empty>
+      ) : (
+        plan.groups.map((g) => (
+          <div key={g.label || 'all'}>
+            {g.label && <b className="small">{g.label} ({g.items.length})</b>}
+            <ol className="ref-list">{g.items.map((m) => <li key={m.id}>{refLine(m)}</li>)}</ol>
+          </div>
+        ))
+      )}
+      {plan.pending.length > 0 && (
+        <div className="ref-pending">
+          <span className="field-label">서지 미완성 — 목록·HWPX에서 제외됨 ({plan.pending.length}건)</span>
+          <ul>
+            {plan.pending.map(({ material: m, issue, missing }) => (
+              <li key={m.id}><span className="warn-tag">{issue}</span> {m.title}<span className="muted small"> — {missing.join(', ')}</span></li>
+            ))}
+          </ul>
+          <button className="link small" onClick={onFix}>서지정보 탭에서 보완</button>
+        </div>
+      )}
+      {plan.citedNotMarked.length > 0 && <p className="notice small">본문에 인용되어 목록에 넣은 자료 {plan.citedNotMarked.length}건은 ‘참고문헌 포함’ 표시가 없습니다 (표시는 자동으로 바꾸지 않음): {plan.citedNotMarked.map((m) => m.title).join(' · ')}</p>}
+      {plan.basisOnly.length > 0 && <p className="muted small">집필 근거 자료 중 본문 인용·포함 표시가 모두 없는 {plan.basisOnly.length}건은 목록에서 뺐습니다. 넣으려면 서지정보 탭에서 ‘참고문헌 포함’을 표시하세요.</p>}
+    </Card>
   );
 }
 
