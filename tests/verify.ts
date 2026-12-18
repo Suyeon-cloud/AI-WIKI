@@ -17,7 +17,9 @@ import { DEFAULT_WRITING, SAMPLE_MATERIALS } from '../src/data/sample';
 import { nextRecoveryAcks, recoveryAckKey, recoveryKey, visibleRecovery, type RecoveryCopy } from '../src/lib/idb-store';
 import { checkCitations, extractCitations, matchCitation } from '../src/lib/cite-check';
 import { normalizeAiOutput, normalizeEvent, normalizeProject, normalizeThesis } from '../src/lib/projects';
-import { LEGACY_PAGES, NAV, navKeyOf, pageOfHash } from '../src/lib/nav';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { EXTRA_PAGES, LEGACY_PAGES, NAV, navKeyOf, pageOfHash } from '../src/lib/nav';
 import { REF_GROUP_ORDER, groupReferences, planReferences } from '../src/lib/reference-list';
 import { checkView, viewBlockReason, viewHash, viewState } from '../src/lib/base-view';
 import { TRIAGE_BATCH, TRIAGE_BATCH_INPUT_TOKENS, effectiveTriage, filterTriage, finalOnStaleView, finalSelectedIds, matchTriage, needsRejudge, parseTriageBatch, perCallOverLimit, planTriage, reviewNeeded, runTriage, triageSource, triageSummary, triageViewState, withAiTriage, withFinalTriage, withResearcherEdit, withoutFinalTriage, type TriageGenerate } from '../src/lib/triage';
@@ -2984,6 +2986,7 @@ async function reattachPdfTests() {
   await outputLimitTests();
   researchStepTests();
   referenceOrderTests();
+  privacyTests();
   console.log(`\n${failed ? '실패' : '모두 통과'}: ${passed}건 통과, ${failed}건 실패`);
   process.exit(failed ? 1 : 0);
 })().catch((e) => {
@@ -3167,4 +3170,34 @@ function referenceOrderTests() {
   const f = (label: string, chapter: number) => ({ kind: '표' as const, label, caption: label, chapter, source: '' });
   eq(figureListOrder([f('표 Ⅲ-1', 2), f('표 Ⅱ-2', 1), f('표 Ⅰ-1', 0), f('표 Ⅱ-1', 1), f('표 Ⅱ-10', 1)]).map((x) => x.label), ['표 Ⅰ-1', '표 Ⅱ-1', '표 Ⅱ-2', '표 Ⅱ-10', '표 Ⅲ-1'], '표 목차: 장 순서 → 번호순 (10은 2 뒤)');
   eq(figureListOrder([f('표 3', 2), f('표 1', 0), f('표 2', 1)]).map((x) => x.label), ['표 1', '표 2', '표 3'], '장 번호 없는 번호도 번호순');
+}
+
+
+/** 17-32. 개인정보처리방침: 로그인 전후 같은 주소 · 푸터 링크 · 실제 코드와 문서 일치 (원문 대조, 화면 실행 없음) */
+function privacyTests() {
+  section('17-32. 개인정보처리방침: #privacy · 푸터 링크 · 실제 처리 방식과 문서 일치');
+  // cjs 번들로 실행되므로 저장소 루트(npm run 위치) 기준으로 읽는다
+  const read = (f: string) => readFileSync(join(process.cwd(), f), 'utf8');
+  ok(pageOfHash('#privacy') === 'privacy' && EXTRA_PAGES.includes('privacy') && !NAV.some((n) => n.key === 'privacy'), '#privacy 주소로 열림 (메뉴 밖 화면)');
+  ok(navKeyOf('privacy') === 'privacy', '방침 화면에서는 단계 메뉴가 켜지지 않음');
+  const footer = read('src/components/Footer.tsx');
+  ok(footer.includes('href="#privacy"') && footer.includes('>개인정보처리방침</a>') && footer.includes('© 2026 이수연') && footer.includes('한국외국어대학교 일반대학원 한중문화학과'), '푸터: 개인정보처리방침 링크 추가 · 기존 제작자 정보 유지');
+  const app = read('src/App.tsx');
+  const guest = read('src/components/GuestApp.tsx');
+  ok(/page === 'privacy' && <Privacy \/>/.test(app) && /page === 'privacy' \? <Privacy \/>/.test(guest) && /<Footer \/>/.test(app) && /<Footer \/>/.test(guest), '로그인 전(소개 화면)·로그인 후 모두 방침 화면과 푸터 링크');
+  const doc = read('src/pages/Privacy.tsx');
+  for (const s of ['Google', 'Supabase', 'Google Drive', 'Anthropic', 'KCI', 'OpenAlex', 'Vercel', 'IndexedDB', 'localStorage', 'sessionStorage']) ok(doc.includes(s), `방침에 ${s} 반영`);
+  // 문서의 설명이 실제 코드와 같은지
+  const drive = read('src/lib/drive.ts');
+  ok(drive.includes('auth/drive.file') && drive.includes('auth/drive.readonly') && doc.includes('drive.file') && doc.includes('drive.readonly'), 'Drive 권한 범위: 코드(drive.file·drive.readonly) = 문서');
+  ok(drive.includes('sessionStorage.setItem(TOKEN_KEY') && !/localStorage\.setItem\(TOKEN_KEY/.test(drive), 'Drive 토큰: sessionStorage에만 저장 (문서와 같음)');
+  ok(!/method:\s*'DELETE'/.test(drive) && doc.includes('앱에서 지우지 않습니다'), 'Drive 파일: 앱이 삭제 요청을 보내지 않음 (문서와 같음)');
+  const sk = read('src/lib/session-key.ts');
+  ok(!/localStorage|sessionStorage|indexedDB|supabase/.test(sk.replace(/\/\*\*[\s\S]*?\*\//g, '')) && doc.includes('메모리에만'), 'Claude·KCI 키: 탭 메모리에만 (브라우저·계정 저장소에 쓰지 않음)');
+  const mig = read('supabase/migrations/202611080001_split_materials.sql');
+  ok(/deleted_at marks deletions instead of removing rows/.test(mig) && doc.includes('행 자체를 지우지 않음'), '자료 삭제: 삭제 표시 방식 (문서에 그대로 밝힘)');
+  ok(/remove\(\[cloudPath/.test(read('src/lib/fulltext-store.ts')) && doc.includes('원문 파일을 함께 지웁니다'), '원문 삭제: 기기·계정 저장소 원문 함께 삭제 (문서와 같음)');
+  const pkg = read('package.json') + read('index.html');
+  ok(!/analytics|gtag|sentry|posthog|hotjar/i.test(pkg) && doc.includes('방문 분석 도구는 쓰지 않습니다'), '광고·방문 분석 도구 없음 (문서와 같음)');
+  ok(/확정 전 항목/.test(doc) && !/\d+\s*(일|개월|년)\s*(동안|간)\s*보관/.test(doc) && !/@[a-z0-9.-]+\.[a-z]{2,}/i.test(doc), '확인되지 않은 보유 기간·연락처는 쓰지 않고 확정 전 항목으로 표시');
 }

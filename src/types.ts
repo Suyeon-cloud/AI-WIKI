@@ -410,7 +410,8 @@ export type PageKey =
   | 'writing'
   | 'compose'
   | 'references'
-  | 'settings';
+  | 'settings'
+  | 'privacy';
 
 /* ───────── 다수 논문 종합 분석 (STEP 08) ───────── */
 

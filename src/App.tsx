@@ -15,6 +15,7 @@ import { Analysis } from './pages/Analysis';
 import { Writing } from './pages/Writing';
 import { Design } from './pages/Design';
 import { Compose } from './pages/Compose';
+import { Privacy } from './pages/Privacy';
 import { Settings, SettingsModal } from './pages/Settings';
 
 /** 합쳐진 화면의 해당 영역으로 스크롤 (화면이 그려진 뒤): #library → 라이브러리, #dashboard → 프로젝트 목록 */
@@ -77,6 +78,7 @@ function Workspace() {
             {page === 'writing' && <Writing mode="chapters" />}
             {page === 'compose' && <Compose />}
             {(page === 'settings' || page === 'dashboard') && <Settings />}
+            {page === 'privacy' && <Privacy />}
           </div>
           <Footer />
         </main>

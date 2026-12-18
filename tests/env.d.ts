@@ -3,4 +3,11 @@ declare module '*.md' {
   const text: string;
   export default text;
 }
-declare const process: { exit(code: number): never };
+declare const process: { exit(code: number): never; cwd(): string };
+// 개인정보처리방침 점검(17-32)에서 저장소 파일을 원문 그대로 읽는 데만 쓴다 (Node에서 실행)
+declare module 'node:fs' {
+  export function readFileSync(path: string, encoding: 'utf8'): string;
+}
+declare module 'node:path' {
+  export function join(...parts: string[]): string;
+}

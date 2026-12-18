@@ -689,6 +689,12 @@ input[type='radio'], input[type='checkbox'], input[type='range'] { width: auto; 
 /* ───────── 공통 Footer ───────── */
 .site-footer { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 14px; font-size: 12px; line-height: 1.6; color: var(--muted); }
 .site-footer strong { color: var(--text); font-weight: 600; }
+.site-footer .footer-link { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
+.site-footer .footer-link:hover { color: var(--text); }
+.site-footer-login .footer-link:hover { color: #fff; }
+.privacy .privacy-table td { vertical-align: top; }
+.privacy .privacy-list { margin: 0; padding-left: 20px; line-height: 1.75; }
+.privacy .privacy-list ul { padding-left: 18px; }
 /* 앱 화면: 본문 아래. 오른쪽 아래에 떠 있는 저장 상태 표시와 겹치지 않도록 아래 여백을 둔다 */
 .site-footer-app { max-width: 1360px; margin: 0 auto; padding: 16px 36px 72px; border-top: 1px solid var(--line); }
 .site-footer-login { flex-direction: column; align-items: center; gap: 0; padding-top: 24px; text-align: center; color: rgba(255, 255, 255, 0.75); }

@@ -3,6 +3,7 @@ import type { PageKey } from '../types';
 import { NAV, navKeyOf, pageFromHash } from './Sidebar';
 import { Card, PageHeader } from './ui';
 import { Footer } from './Footer';
+import { Privacy } from '../pages/Privacy';
 import { GoogleLoginButton } from './LoginScreen';
 import { FlowDiagram } from '../pages/Home';
 
@@ -11,7 +12,7 @@ import { FlowDiagram } from '../pages/Home';
  * 계정 저장소를 만들지 않으므로 서버 자료를 읽지 않고, 저장·AI 실행 화면도 그리지 않는다.
  * 각 메뉴는 기능 소개만 보여 주고, 실제 사용은 로그인으로 안내한다.
  */
-const GUIDES: Record<Exclude<PageKey, 'home'>, { title: string; desc: string; points: string[] }> = {
+const GUIDES: Record<Exclude<PageKey, 'home' | 'privacy'>, { title: string; desc: string; points: string[] }> = {
   dashboard: {
     title: '대시보드',
     desc: '논문 주제(프로젝트) 단위로 연구 진행 상황과 이력을 확인합니다.',
@@ -109,7 +110,7 @@ export function GuestApp({ errorMessage }: { errorMessage?: string | null }) {
           <GoogleLoginButton label="로그인" className="login-google-inline" errorMessage={errorMessage} />
         </div>
         <div className="main-inner">
-          {page === 'home' ? <GuestHome go={go} /> : <GuestGuide page={page} />}
+          {page === 'home' ? <GuestHome go={go} /> : page === 'privacy' ? <Privacy /> : <GuestGuide page={page} />}
         </div>
         <Footer />
       </main>
@@ -146,7 +147,7 @@ function GuestHome({ go }: { go: (p: PageKey) => void }) {
   );
 }
 
-function GuestGuide({ page }: { page: Exclude<PageKey, 'home'> }) {
+function GuestGuide({ page }: { page: Exclude<PageKey, 'home' | 'privacy'> }) {
   const g = GUIDES[page];
   return (
     <>
