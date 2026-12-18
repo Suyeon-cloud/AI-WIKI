@@ -957,3 +957,34 @@ input[type='radio'], input[type='checkbox'], input[type='range'] { width: auto; 
 .figure-row input { flex: 1 1 200px; min-width: 0; }
 .figure-row select { max-width: 220px; }
 .figure-list input.small { width: 100%; margin-top: 4px; }
+
+/* ───────── 앱 내부 PDF 뷰어 ───────── */
+.modal.modal-pdf { width: min(1180px, 96vw); height: 92vh; max-height: 92vh; }
+.modal-pdf .modal-body { padding: 0; display: flex; flex-direction: column; overflow: hidden; }
+.pdf-notice { margin: 10px 16px 0; }
+.pdf-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 14px; border-bottom: 1px solid var(--line); background: #faf9f6; }
+.pdf-toolbar .spacer { flex: 1; }
+.pdf-sep { width: 1px; height: 20px; background: var(--line); margin: 0 4px; }
+.pdf-page-form { display: flex; align-items: center; gap: 4px; }
+.pdf-page-form input { width: 52px; text-align: center; padding: 4px 6px; }
+.pdf-zoom { min-width: 44px; text-align: center; }
+.pdf-search { display: flex; gap: 4px; }
+.pdf-search input { width: 160px; padding: 4px 8px; }
+.pdf-hits { display: inline-flex; gap: 6px; align-items: center; }
+.pdf-scroll { flex: 1; min-height: 0; overflow: auto; background: #e9e7e2; padding: 16px; }
+.pdf-page { position: relative; margin: 0 auto 14px; background: #fff; box-shadow: 0 1px 4px rgb(0 0 0 / 0.18); }
+.pdf-canvas { display: block; }
+.pdf-page-no { position: absolute; right: 6px; bottom: 4px; font-size: 11px; color: var(--muted); pointer-events: none; }
+.pdf-state { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 32px; text-align: center; color: var(--muted); }
+.pdf-state.error { color: var(--danger, #b42318); }
+.pdf-state .spinner { width: 26px; height: 26px; border: 3px solid var(--line); border-top-color: var(--accent, #3b5bdb); border-radius: 50%; animation: pdf-spin 0.9s linear infinite; }
+@keyframes pdf-spin { to { transform: rotate(360deg); } }
+/* pdf.js 글자 레이어 (pdfjs-dist/web/pdf_viewer.css의 필요한 규칙만) — 텍스트 선택·복사 */
+.pdf-page .textLayer { position: absolute; text-align: initial; inset: 0; overflow: clip; opacity: 1; line-height: 1; text-size-adjust: none; forced-color-adjust: none; transform-origin: 0 0; caret-color: CanvasText; z-index: 0; }
+.pdf-page .textLayer :is(span, br) { color: transparent; position: absolute; white-space: pre; cursor: text; transform-origin: 0% 0%; }
+.pdf-page .textLayer > :not(.markedContent), .pdf-page .textLayer .markedContent span:not(.markedContent) { z-index: 1; }
+.pdf-page .textLayer span.markedContent { top: 0; height: 0; }
+.pdf-page .textLayer ::selection { background: rgb(0 0 255 / 0.25); }
+.pdf-page .textLayer br::selection { background: transparent; }
+.pdf-page .textLayer .endOfContent { display: block; position: absolute; inset: 100% 0 0; z-index: 0; cursor: default; user-select: none; }
+.pdf-page .textLayer span.pdf-hit { background: rgb(255 200 0 / 0.45); border-radius: 2px; }

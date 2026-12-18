@@ -20,6 +20,7 @@ import { normalizeAiOutput, normalizeEvent, normalizeProject, normalizeThesis } 
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { EXTRA_PAGES, LEGACY_PAGES, NAV, navKeyOf, pageOfHash } from '../src/lib/nav';
+import { DRIVE_BLOCKED_TEXT, NO_PDF, ZOOM_STEPS, canvasRatio, clampPage, driveViewUrl, findInPages, fitWidthScale, nextZoom, pdfViewPlan, renderWindow, spanHits } from '../src/lib/pdf-view';
 import { REF_GROUP_ORDER, groupReferences, planReferences } from '../src/lib/reference-list';
 import { checkView, viewBlockReason, viewHash, viewState } from '../src/lib/base-view';
 import { TRIAGE_BATCH, TRIAGE_BATCH_INPUT_TOKENS, effectiveTriage, filterTriage, finalOnStaleView, finalSelectedIds, matchTriage, needsRejudge, parseTriageBatch, perCallOverLimit, planTriage, reviewNeeded, runTriage, triageSource, triageSummary, triageViewState, withAiTriage, withFinalTriage, withResearcherEdit, withoutFinalTriage, type TriageGenerate } from '../src/lib/triage';
@@ -2987,6 +2988,7 @@ async function reattachPdfTests() {
   researchStepTests();
   referenceOrderTests();
   privacyTests();
+  pdfViewerTests();
   console.log(`\n${failed ? '실패' : '모두 통과'}: ${passed}건 통과, ${failed}건 실패`);
   process.exit(failed ? 1 : 0);
 })().catch((e) => {
@@ -3200,4 +3202,51 @@ function privacyTests() {
   const pkg = read('package.json') + read('index.html');
   ok(!/analytics|gtag|sentry|posthog|hotjar/i.test(pkg) && doc.includes('방문 분석 도구는 쓰지 않습니다'), '광고·방문 분석 도구 없음 (문서와 같음)');
   ok(/확정 전 항목/.test(doc) && !/\d+\s*(일|개월|년)\s*(동안|간)\s*보관/.test(doc) && !/@[a-z0-9.-]+\.[a-z]{2,}/i.test(doc), '확인되지 않은 보유 기간·연락처는 쓰지 않고 확정 전 항목으로 표시');
+}
+
+
+/** 17-33. 앱 내부 PDF 뷰어: 원본 위치(기기→Drive) · 권한 만료·미확보 안내 · 쪽 이동·확대 · 지연 렌더링·메모리 · 검색 · 열람 전용 */
+function pdfViewerTests() {
+  section('17-33. PDF 뷰어: 기기·Drive 원본 · 권한 만료·미확보 · 쪽 이동·확대 · 지연 렌더링 · 검색 · 열람만');
+  const read = (f: string) => readFileSync(join(process.cwd(), f), 'utf8');
+  const ft = { hash: 'h', fileName: 'a.pdf', pages: 10, chars: 1000, sections: 3, savedAt: '2026-11-01T00:00:00.000Z', cloud: true, origin: 'manual' as const };
+  const mk = (extra: Record<string, unknown>) => normalizeMaterial({ id: 'pv', title: 'PDF 자료', sourceType: 'PDF', createdAt: '2026-11-01T00:00:00.000Z', ...extra })!;
+  const local = mk({ fulltext: ft });
+  const onDrive = mk({ fulltext: { ...ft, drive: { fileId: 'DriveFile_0001', at: '2026-11-02T00:00:00.000Z' } } });
+  const oaDrive = mk({ pdfSource: { status: 'saved', provider: 'openalex', driveFileId: 'DriveFile_0002', checkedAt: '2026-11-02T00:00:00.000Z' } });
+  eq(pdfViewPlan(local, 'connected'), { tryLocal: true }, '원문 등록 자료: 이 기기 원본부터');
+  eq(pdfViewPlan(onDrive, 'connected'), { tryLocal: true, driveFileId: 'DriveFile_0001' }, 'Drive에 올린 원본: 기기 → Drive 순서');
+  const oaPlan = pdfViewPlan(oaDrive, 'connected');
+  ok(oaPlan.driveFileId === 'DriveFile_0002' && !oaPlan.tryLocal, '공개 원문 확보로 Drive에 저장한 원본도 열기 대상 (원문 텍스트 없이도)');
+  eq(pdfViewPlan(onDrive, 'expired').driveBlocked, 'expired', 'Drive 권한 만료 구분');
+  eq(pdfViewPlan(onDrive, 'disconnected').driveBlocked, 'disconnected', 'Drive 미연결 구분');
+  eq(pdfViewPlan(local, 'expired').driveBlocked, undefined, 'Drive 원본이 없으면 Drive 상태 안내 없음');
+  eq(pdfViewPlan(mk({}), 'connected'), { tryLocal: false, empty: NO_PDF }, '원문 미확보: 열기 대신 안내');
+  ok(/다시 연결/.test(DRIVE_BLOCKED_TEXT.expired) && /연결/.test(DRIVE_BLOCKED_TEXT.disconnected), '권한 만료·미연결 안내 문구');
+  ok(driveViewUrl('F 1/x') === 'https://drive.google.com/file/d/F%201%2Fx/view' && !driveViewUrl('F1').includes('sharing'), 'Drive 새 탭 주소: 본인 계정 보기 주소 (공유 설정 변경 없음)');
+  // 쪽 이동 · 확대
+  ok(clampPage(0, 10) === 1 && clampPage(99, 10) === 10 && clampPage(Number.NaN, 10) === 1 && clampPage(3.6, 10) === 4 && clampPage(5, 0) === 1, '쪽 번호는 1~전체 쪽으로 맞춤');
+  ok(nextZoom(1, 1) === 1.1 && nextZoom(1, -1) === 0.8 && nextZoom(3, 1) === 3 && nextZoom(0.5, -1) === 0.5 && nextZoom(1.3, 1) === 1.5, '확대·축소 단계 (50%~300%)');
+  ok(ZOOM_STEPS[0] === 0.5 && Math.abs(fitWidthScale(632, 600) - 1) < 1e-9 && fitWidthScale(100, 600) === 0.5 && fitWidthScale(5000, 600) === 3, '폭 맞춤 배율 (50%~300% 안)');
+  // 지연 렌더링 · 메모리
+  eq([...renderWindow([5], 400, 2)].sort((a, b) => a - b), [3, 4, 5, 6, 7], '대용량 PDF: 보이는 쪽 앞뒤 2쪽만 그림');
+  eq([...renderWindow([1, 2], 3, 2)].sort((a, b) => a - b), [1, 2, 3], '처음·끝 쪽 범위 안으로');
+  ok(canvasRatio(3, 800, 1100) === 2 && canvasRatio(1, 800, 1100) === 1, '캔버스 해상도: 화면 배율 최대 2');
+  const big = canvasRatio(2, 3000, 4200);
+  ok(3000 * 4200 * big * big <= 8_000_001 && big >= 0.5, '크게 확대해도 한 쪽 캔버스 픽셀 상한(약 800만) 안');
+  // 검색
+  const pages = ['서론 모션그래픽 연구', '본론\n모션 그래픽과 문화교육', '', undefined, 'Motion Graphics and MOTION graphics'];
+  eq(findInPages(pages, '모션그래픽'), [{ page: 1, count: 1 }, { page: 2, count: 1 }], '쪽별 검색: 공백·줄바꿈으로 끊긴 낱말도');
+  eq(findInPages(pages, 'motion graphics'), [{ page: 5, count: 2 }], '대소문자 무시 · 쪽당 횟수');
+  eq(findInPages(pages, '  '), [], '빈 검색어는 결과 없음');
+  ok(spanHits('Motion Graphics', 'graphics') && !spanHits('본론', '서론'), '글자 레이어 강조 판단');
+  // 열람 전용 · 구조
+  const viewer = read('src/components/PdfViewer.tsx');
+  ok(!/saveFullText|savePdf|buildFullText|readPdf|dispatch\(|generate\(|upload/i.test(viewer), '뷰어는 저장·추출·분석·업로드를 부르지 않음 (열람만)');
+  ok(/destroy\(\)/.test(viewer) && /c\.width = 0/.test(viewer) && /TextLayer/.test(viewer) && /pageExtra/.test(viewer), '닫으면 문서 정리 · 벗어난 쪽 캔버스 비움 · 글자 레이어 · 쪽별 확장 자리(OCR 쪽 선택용)');
+  const panel = read('src/components/FullTextPanel.tsx');
+  const viewPart = panel.slice(panel.indexOf('const loadForView'), panel.indexOf('async function remove'));
+  ok(/loadPdfChecked/.test(viewPart) && /downloadBlob/.test(viewPart) && !/saveFullText|savePdfChecked|extract\(|dispatch\(|manualDriveUpload/.test(viewPart), '원문 PDF 보기: 기기·Drive에서 읽기만 (재등록·재추출·Drive 업로드 없음)');
+  ok(read('src/lib/drive.ts').includes("const SCOPE = 'openid email profile https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/drive.readonly';"), 'Drive 권한 범위 그대로');
+  ok(read('src/pages/Library.tsx').includes('원문 열기 ↗'), '기존 원문 새 탭 열기 유지');
 }

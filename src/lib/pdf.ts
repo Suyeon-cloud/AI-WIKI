@@ -40,6 +40,27 @@ async function pdfjs() {
   return lib;
 }
 
+/** pdf.js 모듈 (뷰어의 글자 레이어 등에 사용) */
+export const pdfjsLib = pdfjs;
+
+/**
+ * 뷰어용 PDF 열기 — 추출과 같은 설정(한글 CMap, eval 끔). 저장·추출은 하지 않는다.
+ * 닫을 때 destroy()로 워커 메모리를 돌려준다.
+ */
+export async function openPdf(file: Blob) {
+  const m = await pdfjs();
+  const task = m.getDocument({
+    data: new Uint8Array(await file.arrayBuffer()),
+    isEvalSupported: false,
+    cMapPacked: true,
+    useWorkerFetch: false,
+    CMapReaderFactory: BundledCMapReaderFactory,
+  } as Parameters<typeof m.getDocument>[0]);
+  const doc = await task.promise;
+  return { doc, destroy: () => task.destroy() };
+}
+export type OpenedPdf = Awaited<ReturnType<typeof openPdf>>;
+
 export async function readPdf(file: Blob, maxPages = 40): Promise<PdfText> {
   const m = await pdfjs();
   const doc = await m.getDocument({

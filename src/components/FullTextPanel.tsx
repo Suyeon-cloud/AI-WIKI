@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import type { FullTextInfo, Material } from '../types';
 import { useStore } from '../store';
 import { manualDriveUpload, pdfDriveState } from '../lib/pdf-acquire';
@@ -7,7 +7,10 @@ import { useConnections } from './Sidebar';
 import { authUser } from '../lib/auth';
 import { readPdf } from '../lib/pdf';
 import { EXTRACTOR_VERSION, buildFullText, fullTextMeta } from '../lib/fulltext';
-import { deleteFullText, loadPdf, saveFullText, savePdfChecked } from '../lib/fulltext-store';
+import { deleteFullText, loadPdf, loadPdfChecked, saveFullText, savePdfChecked } from '../lib/fulltext-store';
+import { downloadBlob, driveState, DriveError } from '../lib/drive';
+import { DRIVE_BLOCKED_TEXT, driveViewUrl, pdfViewPlan } from '../lib/pdf-view';
+import { PdfViewer, type PdfLoader } from './PdfViewer';
 import { PERSIST_DENIED, ensurePersistentStorage } from '../lib/storage-persist';
 import { formatDate } from '../lib/utils';
 import { Card } from './ui';
@@ -107,6 +110,33 @@ export function FullTextPanel({ m }: { m: Material }) {
     await extract(pdf, ft.fileName, false);
   }
 
+  // 원문 PDF 열람 (앱 안에서만 보고, 다시 등록·추출·분석하지 않음)
+  const [viewing, setViewing] = useState(false);
+  const plan = pdfViewPlan(m, driveState().status);
+  const loadForView = useCallback<PdfLoader>(async (signal) => {
+    const userId = authUser()?.id;
+    const problems: string[] = [];
+    if (plan.tryLocal && userId) {
+      try {
+        const local = await loadPdfChecked(userId, m.id);
+        if (local) return { blob: local, source: '이 기기' };
+        problems.push('이 기기에 원본 PDF가 없습니다.');
+      } catch {
+        problems.push('이 기기의 원본 PDF를 읽지 못했습니다 (다른 AI-WIKI 탭을 닫고 다시 시도).');
+      }
+    }
+    if (signal.aborted) throw new Error('취소');
+    if (plan.driveFileId && !plan.driveBlocked) {
+      try {
+        return { blob: await downloadBlob(plan.driveFileId), source: 'Google Drive' };
+      } catch (e) {
+        problems.push(e instanceof DriveError && e.kind === 'auth' ? DRIVE_BLOCKED_TEXT.expired : e instanceof Error ? e.message : String(e));
+      }
+    } else if (plan.driveBlocked) problems.push(DRIVE_BLOCKED_TEXT[plan.driveBlocked]);
+    else if (plan.tryLocal) problems.push('Drive에 올린 원본도 없습니다. 원문 텍스트는 등록돼 있으므로 분석은 그대로 쓸 수 있습니다.');
+    throw new Error(problems.join(' '));
+  }, [m.id, plan.tryLocal, plan.driveFileId, plan.driveBlocked]);
+
   async function remove() {
     const userId = authUser()?.id;
     if (!userId || !ft) return;
@@ -147,8 +177,19 @@ export function FullTextPanel({ m }: { m: Material }) {
         </label>
         {ft && <button className={`btn btn-sm ${warnings.length ? 'btn-primary' : ''}`} onClick={() => void reextract()} disabled={!!busy}>원문 다시 추출</button>}
         {ft && <button className="btn btn-sm" onClick={() => void remove()} disabled={!!busy}>원문 지우기</button>}
+        {!plan.empty && <button className="btn btn-sm" onClick={() => setViewing(true)} disabled={!!busy}>원문 PDF 보기</button>}
+        {plan.driveFileId && <a className="btn btn-sm" href={driveViewUrl(plan.driveFileId)} target="_blank" rel="noopener noreferrer" title="본인 Google 계정으로 Drive에서 엽니다 (공유 설정은 바꾸지 않음)">Drive에서 열기 ↗</a>}
         {busy && <span className="muted small">{busy}</span>}
       </div>
+      {viewing && (
+        <PdfViewer
+          title={m.title}
+          load={loadForView}
+          notices={plan.driveBlocked && !plan.tryLocal ? [DRIVE_BLOCKED_TEXT[plan.driveBlocked]] : []}
+          links={plan.driveFileId ? <a className="btn btn-sm" href={driveViewUrl(plan.driveFileId)} target="_blank" rel="noopener noreferrer">Drive에서 열기 ↗</a> : undefined}
+          onClose={() => setViewing(false)}
+        />
+      )}
     </Card>
   );
 }

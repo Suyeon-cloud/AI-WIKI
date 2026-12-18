@@ -101,6 +101,7 @@ export function Modal({
   footer,
   wide,
   busy,
+  className,
 }: {
   title: ReactNode;
   onClose: () => void;
@@ -108,6 +109,8 @@ export function Modal({
   footer?: ReactNode;
   wide?: boolean;
   busy?: boolean;
+  /** 창 크기 등을 바꿀 추가 클래스 (예: PDF 뷰어) */
+  className?: string;
 }) {
   const self = useRef({});
   useEffect(() => {
@@ -125,7 +128,7 @@ export function Modal({
   }, [onClose, busy]);
   return (
     <div className="modal-back" onMouseDown={(e) => e.target === e.currentTarget && !busy && onClose()}>
-      <div className={`modal ${wide ? 'modal-wide' : ''}`} role="dialog" aria-modal="true">
+      <div className={`modal ${wide ? 'modal-wide' : ''} ${className ?? ''}`} role="dialog" aria-modal="true">
         <div className="modal-head">
           <h3>{title}</h3>
           <button className="modal-x" onClick={onClose} disabled={busy} aria-label="닫기">
