@@ -101,10 +101,17 @@ function normFullText(x: unknown): FullTextInfo | undefined {
   const d = isObj(x.drive) ? x.drive : undefined;
   const fileId = d && typeof d.fileId === 'string' && /^[A-Za-z0-9_-]{10,200}$/.test(d.fileId) ? d.fileId : undefined;
   const drive = d ? { ...(fileId ? { fileId } : {}), ...(isoDate(d.at) ? { at: isoDate(d.at) } : {}), ...(str(d.message) ? { message: str(d.message)!.slice(0, 300) } : {}) } : undefined;
+  // OCR 출처 (형식이 맞지 않으면 버림 — 원문 기록은 그대로)
+  const o = isObj(x.ocr) ? x.ocr : undefined;
+  const langs = o && Array.isArray(o.langs) ? o.langs.filter((l): l is 'kor' | 'chi_sim' | 'chi_tra' | 'eng' => l === 'kor' || l === 'chi_sim' || l === 'chi_tra' || l === 'eng') : [];
+  const ocr = o && o.engine === 'tesseract.js' && langs.length
+    ? { engine: 'tesseract.js' as const, langs, pages: (str(o.pages) ?? '').slice(0, 2000), pageCount: n(o.pageCount), pdfTextPages: n(o.pdfTextPages), emptyPages: n(o.emptyPages), partial: o.partial === true, edited: n(o.edited), at: isoDate(o.at) ?? '' }
+    : undefined;
   return {
     hash: x.hash, fileName: str(x.fileName) ?? '', pages: n(x.pages), chars: n(x.chars), sections: n(x.sections), savedAt: isoDate(x.savedAt) ?? '', cloud: x.cloud === true,
     ...(n(x.extractorVersion) ? { extractorVersion: n(x.extractorVersion) } : {}), ...(q ? { quality: q } : {}),
     ...(origin ? { origin } : {}), ...(sha ? { pdfSha256: sha } : {}), ...(drive && Object.keys(drive).length ? { drive } : {}),
+    ...(ocr ? { ocr } : {}),
   };
 }
 

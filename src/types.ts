@@ -74,6 +74,20 @@ export interface FullTextInfo {
   pdfSha256?: string;
   /** 직접 등록한 원본 PDF의 Drive 업로드 기록 (공개 원문 확보 기록 pdfSource와 따로) */
   drive?: { fileId?: string; at?: string; message?: string };
+  /** OCR로 만든 원문이면 그 출처 (엔진·언어·OCR한 쪽·PDF 글자 추출 쪽·빈 쪽·연구자 수정 쪽). 없으면 PDF 글자 추출 원문 */
+  ocr?: {
+    engine: 'tesseract.js';
+    langs: ('kor' | 'chi_sim' | 'chi_tra' | 'eng')[];
+    /** OCR한 쪽 ('1-3, 5') */
+    pages: string;
+    pageCount: number;
+    pdfTextPages: number;
+    emptyPages: number;
+    /** 텍스트 없는 쪽이 남은 부분 원문 */
+    partial: boolean;
+    edited: number;
+    at: string;
+  };
 }
 
 export interface TranscriptSummary {

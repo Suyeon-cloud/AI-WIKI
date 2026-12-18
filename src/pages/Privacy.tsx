@@ -5,7 +5,7 @@ import { Card, PageHeader } from '../components/ui';
  * 현재 배포 코드에서 확인한 처리 내용만 적는다. 확인되지 않은 보유 기간·운영자 연락처·보안 수준 등은 쓰지 않고 '확정 전 항목'으로 밝힌다.
  * 처리 방식이 바뀌면 이 문서와 tests/verify.ts의 17-32 점검을 함께 고친다.
  */
-export const PRIVACY_SERVICES = ['Google 로그인', 'Supabase', 'Google Drive', 'Anthropic Claude API', 'KCI Open API', 'OpenAlex', 'Vercel', '브라우저 저장소'] as const;
+export const PRIVACY_SERVICES = ['Google 로그인', 'Supabase', 'Google Drive', 'Anthropic Claude API', 'KCI Open API', 'OpenAlex', 'Vercel', 'jsDelivr (OCR 엔진·언어 데이터)', '브라우저 저장소'] as const;
 
 export function Privacy() {
   return (
@@ -21,6 +21,7 @@ export function Privacy() {
             <tr><td>Google 계정의 이메일, 이름, 프로필 사진 주소</td><td>Google 로그인 시</td><td>본인 확인, 계정별 자료 구분, 화면의 계정 표시</td></tr>
             <tr><td>연구자가 입력·등록한 연구자료 (서지정보, 초록·본문, 연구자 관점·메모, 분석 결과, 집필 원고, 프로젝트 정보)</td><td>앱을 사용할 때</td><td>자료 관리, 분석, 논문 집필, 다른 기기에서 이어서 사용</td></tr>
             <tr><td>논문 원문 텍스트와 PDF 원본</td><td>연구자가 PDF를 등록할 때</td><td>원문 기반 분석, 원본 보관</td></tr>
+            <tr><td>OCR 결과 텍스트 (쪽별 인식 결과와 연구자 수정본)</td><td>연구자가 OCR을 실행·수정할 때</td><td>스캔·글자 깨짐 PDF의 원문 만들기. 승인한 결과만 원문으로 저장</td></tr>
             <tr><td>Claude API 키, KCI 인증키 (연구자 본인 키)</td><td>연구자가 입력할 때</td><td>본인 키로 AI 분석·집필, KCI 논문 검색 요청</td></tr>
             <tr><td>Google Drive 접근 토큰</td><td>Drive를 연결할 때</td><td>본인 Drive에 자료·결과물 저장, 선택한 파일 가져오기</td></tr>
           </tbody>
@@ -36,6 +37,7 @@ export function Privacy() {
             <b>브라우저 저장소 (이 기기):</b>
             <ul>
               <li>IndexedDB: 앱 데이터 사본, 논문 원문·PDF 원본, 종합 분석 결과, Obsidian 폴더 연결 정보</li>
+              <li>IndexedDB (OCR): 쪽별 OCR 결과와 연구자 수정본(작업 중 캐시 — 승인해 원문으로 저장하기 전까지는 이 브라우저에만 있음), Tesseract.js가 내려받은 언어 데이터 캐시</li>
               <li>localStorage: AI 비용·모델 설정, Drive 폴더 위치, Obsidian 하위 폴더 이름, 이전 버전 앱 데이터</li>
               <li>sessionStorage: Google Drive 접근 토큰 (현재 탭에서만, 탭을 닫으면 브라우저가 지움)</li>
             </ul>
@@ -56,6 +58,7 @@ export function Privacy() {
             <tr><td>Anthropic (Claude API)</td><td>연구자 본인 API 키, 분석·집필 요청 내용 (주제·키워드·연구자 관점, 자료의 서지·초록·원문 발췌, 원고 일부) — 앱 서버(Vercel)를 거쳐 전달</td><td>AI 분석·분류·집필을 실행할 때</td></tr>
             <tr><td>KCI Open API</td><td>연구자 본인 KCI 인증키, 검색어 — 앱 서버를 거쳐 전달</td><td>KCI 논문을 검색할 때</td></tr>
             <tr><td>OpenAlex</td><td>논문의 DOI 또는 제목·발행연도 (연구자 계정 정보는 보내지 않음) — 앱 서버에서 조회</td><td>공개 PDF 원문을 찾을 때</td></tr>
+            <tr><td>jsDelivr (공개 CDN)</td><td>OCR 엔진(Tesseract.js 실행 파일)과 언어 데이터 파일 요청 — 쪽 이미지·OCR 결과·계정 정보는 보내지 않음 (OCR은 이 브라우저 안에서 처리)</td><td>OCR을 처음 실행할 때, 언어 데이터 캐시가 없을 때</td></tr>
             <tr><td>Vercel</td><td>웹앱 접속과 위 API 중계 요청 (로그인 확인용 Supabase 세션 토큰 포함)</td><td>앱을 사용할 때</td></tr>
           </tbody>
         </table>

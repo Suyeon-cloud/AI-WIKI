@@ -11,6 +11,8 @@ import { deleteFullText, loadPdf, loadPdfChecked, saveFullText, savePdfChecked }
 import { downloadBlob, driveState, DriveError } from '../lib/drive';
 import { DRIVE_BLOCKED_TEXT, driveViewUrl, pdfViewPlan } from '../lib/pdf-view';
 import { PdfViewer, type PdfLoader } from './PdfViewer';
+import { OcrPanel } from './OcrPanel';
+import { ocrNotice, ocrSuggested } from '../lib/ocr';
 import { PERSIST_DENIED, ensurePersistentStorage } from '../lib/storage-persist';
 import { formatDate } from '../lib/utils';
 import { Card } from './ui';
@@ -25,7 +27,8 @@ export function fullTextWarnings(m: Material): string[] {
   if (!ft) return [];
   const w: string[] = [];
   if ((ft.extractorVersion ?? 1) < EXTRACTOR_VERSION) w.push('이전 추출 방식으로 등록된 원문입니다 (한글 누락·장·절과 쪽 범위 인식 오류가 있을 수 있음). 다시 추출을 권합니다.');
-  if (ft.quality?.level === 'low') w.push(...ft.quality.reasons.map((r) => `추출 품질 낮음: ${r}`));
+  // OCR 원문: 출처 안내는 따로 보여 주므로 품질 이유에서 뺀다
+  if (ft.quality?.level === 'low') w.push(...ft.quality.reasons.filter((r) => !r.startsWith('OCR 원문')).map((r) => `추출 품질 낮음: ${r}`));
   return w;
 }
 
@@ -37,6 +40,12 @@ export function FullTextPanel({ m }: { m: Material }) {
   const { state, dispatch, toast } = useStore();
   const conn = useConnections();
   const [busy, setBusy] = useState<string | null>(null);
+  // 방금 고른 스캔 PDF로 OCR (승인 시 이 파일을 원본으로 이 기기에 보관)
+  const [ocrFile, setOcrFile] = useState<Blob | null>(null);
+  const loadOcrFile = useCallback<PdfLoader>(async () => {
+    if (!ocrFile) throw new Error('파일이 없습니다.');
+    return { blob: ocrFile, source: '방금 고른 파일' };
+  }, [ocrFile]);
   const input = useRef<HTMLInputElement>(null);
   const ft = m.fulltext;
   const warnings = fullTextWarnings(m);
@@ -47,8 +56,12 @@ export function FullTextPanel({ m }: { m: Material }) {
     setBusy('PDF에서 텍스트를 추출하는 중…');
     try {
       const pdf = await readPdf(file, MAX_PAGES);
-      if (pdf.pages.join('').replace(/\s/g, '').length < 500)
-        return toast('추출된 글자가 거의 없습니다. 스캔 이미지 PDF는 OCR로 텍스트를 만든 뒤 등록하세요.', 'error');
+      if (pdf.pages.join('').replace(/\s/g, '').length < 500) {
+        // 스캔 이미지 PDF: 글자 추출 원문은 만들지 않고, 연구자가 원하면 같은 파일로 OCR 작업창을 연다 (기존 원문은 그대로)
+        if (keepPdf && window.confirm('추출된 글자가 거의 없습니다 (스캔 이미지 PDF로 보임). 이 파일로 OCR 작업창을 열까요? 승인 전에는 원문을 바꾸지 않습니다.')) setOcrFile(file);
+        else toast('추출된 글자가 거의 없습니다. 스캔 이미지 PDF는 OCR로 원문을 만들 수 있습니다.', 'error');
+        return;
+      }
       // 제목·초록이 한국어면 본문에도 한글이 있어야 한다 (한글 누락 점검)
       const expectHangul = /[가-힣]/.test(`${m.title} ${m.abstract ?? ''}`);
       const doc = buildFullText(m.id, fileName, pdf.pages, pdf.numPages, new Date(), { expectHangul });
@@ -101,6 +114,7 @@ export function FullTextPanel({ m }: { m: Material }) {
   async function reextract() {
     const userId = authUser()?.id;
     if (!userId || !ft) return;
+    if (ft.ocr && !window.confirm('지금 원문은 OCR로 만든 원문입니다. PDF 글자 추출로 다시 만들면 OCR 원문을 바꿉니다 (OCR 쪽 결과는 이 브라우저 캐시에 남음). 계속할까요?')) return;
     const pdf = await loadPdf(userId, m.id);
     if (!pdf) {
       toast('이 기기에 원본 PDF가 없습니다 (이전 버전에서 등록). 같은 PDF를 다시 선택하면 새 방식으로 추출합니다.', 'info');
@@ -112,6 +126,7 @@ export function FullTextPanel({ m }: { m: Material }) {
 
   // 원문 PDF 열람 (앱 안에서만 보고, 다시 등록·추출·분석하지 않음)
   const [viewing, setViewing] = useState(false);
+  const [ocring, setOcring] = useState(false);
   const plan = pdfViewPlan(m, driveState().status);
   const loadForView = useCallback<PdfLoader>(async (signal) => {
     const userId = authUser()?.id;
@@ -181,6 +196,7 @@ export function FullTextPanel({ m }: { m: Material }) {
           </button>
         </p>
       )}
+      {ft?.ocr && <p className="notice small">{ocrNotice(ft.ocr, ft.pages)}</p>}
       {warnings.length > 0 && (
         <ul className="warn-list small">
           {warnings.map((w) => <li key={w}>{w}</li>)}
@@ -195,8 +211,15 @@ export function FullTextPanel({ m }: { m: Material }) {
         {ft && <button className="btn btn-sm" onClick={() => void remove()} disabled={!!busy}>원문 지우기</button>}
         {!plan.empty && <button className="btn btn-sm" onClick={() => setViewing(true)} disabled={!!busy}>원문 PDF 보기</button>}
         {plan.driveFileId && <a className="btn btn-sm" href={driveViewUrl(plan.driveFileId)} target="_blank" rel="noopener noreferrer" title="본인 Google 계정으로 Drive에서 엽니다 (공유 설정은 바꾸지 않음)">Drive에서 열기 ↗</a>}
+        {!plan.empty && (
+          <button className={`btn btn-sm ${ocrSuggested(m) && !ft?.ocr ? 'btn-primary' : ''}`} onClick={() => setOcring(true)} disabled={!!busy} title="스캔·글자 깨짐 PDF를 이 브라우저에서 OCR (Tesseract.js, AI 호출 없음)">
+            {ft?.ocr ? 'OCR 이어서·다시' : 'OCR로 원문 만들기'}
+          </button>
+        )}
         {busy && <span className="muted small">{busy}</span>}
       </div>
+      {ocrFile && <OcrPanel m={m} load={loadOcrFile} keepPdf onClose={() => setOcrFile(null)} />}
+      {ocring && <OcrPanel m={m} load={loadForView} driveLinkId={m.drivePdf?.fileId} onClose={() => setOcring(false)} />}
       {viewing && (
         <PdfViewer
           title={m.title}

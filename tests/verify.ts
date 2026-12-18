@@ -22,6 +22,7 @@ import { join } from 'node:path';
 import { EXTRA_PAGES, LEGACY_PAGES, NAV, navKeyOf, pageOfHash } from '../src/lib/nav';
 import { DRIVE_BLOCKED_TEXT, NO_PDF, ZOOM_STEPS, canvasRatio, clampPage, driveViewUrl, findInPages, fitWidthScale, nextZoom, pdfViewPlan, renderWindow, spanHits } from '../src/lib/pdf-view';
 import { driveMatchTargets, linkedDriveFileIds, matchDrivePdfs, normTitle, planDriveLinks, titleSimilarity as driveTitleSimilarity } from '../src/lib/drive-match';
+import { cleanOcrText, composeOcrPages, defaultLangs, formatRanges, langKey, ocrFullTextInfo, ocrInfo, ocrNotice, ocrScale, parsePages, planOcrRun } from '../src/lib/ocr';
 import { REF_GROUP_ORDER, groupReferences, planReferences } from '../src/lib/reference-list';
 import { checkView, viewBlockReason, viewHash, viewState } from '../src/lib/base-view';
 import { TRIAGE_BATCH, TRIAGE_BATCH_INPUT_TOKENS, effectiveTriage, filterTriage, finalOnStaleView, finalSelectedIds, matchTriage, needsRejudge, parseTriageBatch, perCallOverLimit, planTriage, reviewNeeded, runTriage, triageSource, triageSummary, triageViewState, withAiTriage, withFinalTriage, withResearcherEdit, withoutFinalTriage, type TriageGenerate } from '../src/lib/triage';
@@ -2991,6 +2992,7 @@ async function reattachPdfTests() {
   privacyTests();
   pdfViewerTests();
   driveMatchTests();
+  ocrTests();
   console.log(`\n${failed ? '실패' : '모두 통과'}: ${passed}건 통과, ${failed}건 실패`);
   process.exit(failed ? 1 : 0);
 })().catch((e) => {
@@ -3320,4 +3322,52 @@ function driveMatchTests() {
   ok(!/uploadBinary|uploadNewPdf|saveFullText|savePdf|buildFullText|readPdf|generate\(|ensureProjectFolders|permissions/.test(panel), '매칭 화면: 업로드·원문 저장·추출·분석·폴더 생성·공유 설정 없음');
   ok((panel.match(/downloadBlob\(/g) ?? []).length === 1 && /loadPreview/.test(panel), '파일 내용은 ‘원문 보기’를 누를 때만 받음 (확인용, 저장 안 함)');
   ok(read('src/lib/drive.ts').includes("const SCOPE = 'openid email profile https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/drive.readonly';"), 'Drive 권한 범위 그대로');
+}
+
+
+/** 17-35. OCR: 언어·쪽 선택 · 캐시 재사용 · 결과 정리 · 승인 시 원문 구성·출처 · 기존 원문·분석 보존 · 유료 AI 없음 */
+function ocrTests() {
+  section('17-35. OCR: 언어·쪽 선택 · 캐시 재사용 · 승인 시 원문·출처 · 승인 전 덮어쓰기 없음 · 개인정보처리방침');
+  const read = (f: string) => readFileSync(join(process.cwd(), f), 'utf8');
+  eq(langKey(['eng', 'chi_tra', 'kor', 'eng']), 'kor+chi_tra+eng', '복수 언어: 정해진 순서·중복 제거 (같은 조합은 같은 캐시 키)');
+  eq(defaultLangs({ title: '中国电视剧 연구', abstract: '' }), ['kor', 'chi_sim', 'eng'], '처음 언어: 한글·한자·영어');
+  eq(defaultLangs({ title: 'Media study' }), ['eng'], '영문 제목은 영어만');
+  eq(parsePages('1-3, 5,9-', 10).pages, [1, 2, 3, 5, 9, 10], '쪽 지정: 범위·낱쪽·끝까지');
+  ok(!!parsePages('0-2', 10).error && !!parsePages('3-12', 10).error && !!parsePages('a', 10).error && !!parsePages('', 10).error, '잘못된 쪽 지정은 오류');
+  eq(formatRanges([5, 1, 2, 3, 9]), '1-3, 5, 9', '쪽 목록 → 범위 표기');
+  eq(planOcrRun([1, 2, 3, 4], new Set([2, 3])), { run: [1, 4], reuse: [2, 3] }, '완료 쪽 캐시 재사용');
+  eq(planOcrRun([2, 3], new Set([2, 3]), new Set([3])), { run: [3], reuse: [2] }, '고른 쪽만 다시 실행');
+  eq(cleanOcrText('中 国 电 视 剧  \n\n\n\n제1장 서론 \n'), '中国电视剧\n\n제1장 서론', '결과 정리: 한자 사이 공백·빈 줄만 정리');
+  ok(ocrScale(595, 842) === 3 && ocrScale(5000, 5000) < 1.0001 && ocrScale(5000, 5000) >= 1, 'OCR 렌더 배율: 약 300dpi, 큰 쪽은 픽셀 상한');
+  const c = composeOcrPages(5, new Map([[1, '가나다'], [3, '라마바'], [4, '  ']]), ['p1', 'p2', '', '', 'p5']);
+  eq({ ocr: c.ocrPages, pdf: c.pdfTextPages, empty: c.emptyPages, pages: c.pages }, { ocr: [1, 3], pdf: [2, 5], empty: [4], pages: ['가나다', 'p2', '라마바', '', 'p5'] }, '승인 시 쪽 구성: OCR 쪽 · PDF 글자 쪽 · 빈 쪽');
+  const c2 = composeOcrPages(3, new Map([[2, 'x']]));
+  ok(c2.emptyPages.length === 2 && c2.pdfTextPages.length === 0, 'PDF 글자를 쓰지 않으면 나머지는 빈 쪽 (부분 원문)');
+  const info = ocrInfo(['eng', 'kor'], c, 1, new Date('2026-12-18T00:00:00.000Z'));
+  eq(info, { engine: 'tesseract.js', langs: ['kor', 'eng'], pages: '1, 3', pageCount: 2, pdfTextPages: 2, emptyPages: 1, partial: true, edited: 1, at: '2026-12-18T00:00:00.000Z' }, 'OCR 출처: 엔진·언어·처리 쪽·부분 원문·수정 쪽');
+  const notice = ocrNotice(info, 5);
+  ok(notice.includes('5쪽 중 2쪽 OCR (1, 3)') && notice.includes('부분 원문') && notice.includes('한국어·영어') && notice.includes('연구자 수정'), '출처 안내 문구');
+  // 원문 정보: 같은 원본이면 출처·Drive 기록 유지, Drive 매칭 PDF면 그 파일을 원본 기록으로
+  const sha = 'a'.repeat(64);
+  const meta = { hash: 'new', fileName: 'x.pdf', pages: 5, chars: 10, sections: 1, savedAt: '2026-12-18T00:00:00.000Z', cloud: true };
+  const prev = { ...meta, hash: 'old', origin: 'oa' as const, pdfSha256: sha, drive: { fileId: 'DriveFile_0001' } };
+  eq(ocrFullTextInfo(meta, prev, sha, info), { ...meta, origin: 'oa', drive: { fileId: 'DriveFile_0001' }, pdfSha256: sha, ocr: info }, '같은 원본 PDF: 출처·Drive 기록 유지 + OCR 출처');
+  eq(ocrFullTextInfo(meta, undefined, sha, info, 'DriveFile_LINK1'), { ...meta, origin: 'manual', drive: { fileId: 'DriveFile_LINK1' }, pdfSha256: sha, ocr: info }, 'Drive 매칭 PDF로 처음 만든 원문: 그 Drive 파일을 원본 기록으로 (다시 올리지 않음)');
+  // 저장·복원
+  const M = normalizeMaterial({ id: 'O1', title: '스캔 논문', sourceType: 'PDF', createdAt: '2026-11-01T00:00:00.000Z', analysis: { summary: '기존 요약' }, fulltext: ocrFullTextInfo(meta, prev, sha, info) })!;
+  ok(M.fulltext?.ocr?.pageCount === 2 && M.fulltext.ocr.partial && M.fulltext.drive?.fileId === 'DriveFile_0001' && M.analysis?.summary === '기존 요약', 'OCR 출처 저장·복원, 분석은 그대로');
+  ok(!normalizeMaterial({ id: 'O2', title: 't', sourceType: 'PDF', createdAt: '2026-11-01T00:00:00.000Z', fulltext: { ...meta, ocr: { engine: 'x', langs: ['kor'] } } })!.fulltext?.ocr && normalizeMaterial({ id: 'O3', title: 't', sourceType: 'PDF', createdAt: '2026-11-01T00:00:00.000Z', fulltext: meta })!.fulltext?.hash === 'new', '잘못된 OCR 기록은 버리고 원문 기록은 유지 · 기존 원문(OCR 없음)은 그대로');
+  // 구현 제약: 유료 AI 없음 · 승인 전 원문 저장 없음 · 자동 재분석 없음 · 순차 처리·메모리 정리
+  const panel = read('src/components/OcrPanel.tsx');
+  const engine = read('src/lib/ocr-engine.ts');
+  ok(!/from '\.\.\/lib\/ai'|callClaude|generate\(|anthropic/i.test(panel + engine), 'OCR: 유료 AI API 호출 없음 (Tesseract.js만)');
+  ok((panel.match(/saveFullText\(/g) ?? []).length === 1 && panel.indexOf('saveFullText(') > panel.indexOf('async function approve') && panel.indexOf('window.confirm(msg)') < panel.indexOf('saveFullText('), '원문 저장은 승인(확인 창) 뒤 한 곳에서만');
+  ok(!/analysis|compare:|runAnalysis|analyze/.test(panel.replace(/기존 분석[^'`]*/g, '')), '승인해도 분석 필드를 바꾸거나 다시 분석하지 않음');
+  ok(/for \(const n of plan\.run\)/.test(panel) && /freeCanvas\(canvas\)/.test(panel) && /opened\?\.destroy\(\)/.test(panel) && /terminate\(\)/.test(panel) && /page\.cleanup\(\)/.test(engine), '쪽마다 순서대로 처리 · 캔버스 비우기 · 문서·워커 정리');
+  ok(/saveOcrPage\(/.test(panel) && /loadOcrPages\(/.test(panel), '완료 쪽 캐시 저장·불러오기');
+  ok(/pageAside=/.test(panel) && /<PdfViewer/.test(panel) && read('src/components/PdfViewer.tsx').includes('pageAside?: (page: number) => ReactNode;'), '기존 PDF 뷰어 재사용 · 원본 쪽 옆 OCR 결과 비교');
+  ok(/ft\.ocr && !window\.confirm/.test(read('src/components/FullTextPanel.tsx')), 'OCR 원문을 PDF 글자 추출로 바꿀 때 확인');
+  const pv = read('src/pages/Privacy.tsx');
+  ok(pv.includes('jsDelivr') && pv.includes('쪽 이미지·OCR 결과·계정 정보는 보내지 않음') && pv.includes('IndexedDB (OCR)'), '개인정보처리방침: OCR 엔진·언어 데이터 다운로드, 브라우저 캐시 반영');
+  ok(/"tesseract\.js": "7\.0\.0"/.test(read('package.json')), 'Tesseract.js 고정 버전 의존성');
 }

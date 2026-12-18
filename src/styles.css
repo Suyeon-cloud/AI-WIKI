@@ -992,3 +992,15 @@ input[type='radio'], input[type='checkbox'], input[type='range'] { width: auto; 
 /* ───────── Drive PDF 자동 매칭 ───────── */
 .drive-match-folder { display: flex; flex-direction: column; gap: 8px; margin: 10px 0 14px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: #faf9f6; }
 .drive-match-subfolders { display: flex; flex-wrap: wrap; gap: 6px; }
+
+/* ───────── OCR (PDF 뷰어 옆 비교) ───────── */
+.pdf-header { padding: 8px 12px; border-bottom: 1px solid var(--line); background: #faf9f6; display: flex; flex-direction: column; gap: 6px; }
+.pdf-row { display: flex; align-items: flex-start; gap: 14px; justify-content: center; }
+.pdf-row .pdf-page { margin: 0 0 14px; flex: none; }
+.pdf-aside { flex: none; display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
+.pdf-aside textarea { width: 100%; min-height: 260px; font-family: inherit; font-size: 13px; line-height: 1.5; resize: vertical; }
+.pdf-page.ocr-picked { outline: 3px solid var(--accent, #2b5fd9); }
+.ocr-langs { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.ocr-progress { height: 6px; background: #e3e1dc; border-radius: 3px; overflow: hidden; }
+.ocr-progress > span { display: block; height: 100%; background: var(--accent, #2b5fd9); transition: width .2s; }
+.ocr-pick { position: absolute; left: 6px; top: 6px; z-index: 3; background: #fff; border-radius: 4px; padding: 1px 3px; box-shadow: 0 0 0 1px var(--line); }

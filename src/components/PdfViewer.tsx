@@ -19,7 +19,14 @@ export interface PdfViewerProps {
   onClose: () => void;
   /** 쪽마다 덧붙일 표시 (이후 OCR 쪽 선택 등에서 사용) */
   pageExtra?: (page: number) => ReactNode;
+  /** 쪽 오른쪽에 나란히 보여 줄 내용 (OCR 결과 비교·수정). 있으면 폭 맞춤이 이 칸을 뺀 폭 기준 */
+  pageAside?: (page: number) => ReactNode;
+  /** 도구 막대 위에 보여 줄 내용 (OCR 설정·진행 등) */
+  header?: ReactNode;
+  /** 창 제목 (기본: '원문 PDF — 제목') */
+  modalTitle?: string;
 }
+const ASIDE_W = 380;
 
 /**
  * 앱 내부 PDF 뷰어 (pdf.js). 열람만 한다 — 원문 재등록·재추출·재분석·저장 없음.
@@ -27,7 +34,8 @@ export interface PdfViewerProps {
  * - 글자 레이어로 텍스트 선택·복사, 쪽별 검색(검색할 때만 쪽 글자를 읽어 메모리에 둠)
  * - 닫으면 문서를 destroy해 워커 메모리를 정리한다
  */
-export function PdfViewer({ title, load, notices = [], links, onClose, pageExtra }: PdfViewerProps) {
+export function PdfViewer({ title, load, notices = [], links, onClose, pageExtra, pageAside, header, modalTitle }: PdfViewerProps) {
+  const fitW = (w: number | undefined) => Math.max(240, (w ?? 900) - (pageAside ? ASIDE_W + 24 : 0));
   const [state, setState] = useState<{ kind: 'loading'; text: string } | { kind: 'error'; text: string } | { kind: 'ready'; source: string }>({ kind: 'loading', text: '원본 PDF를 찾는 중…' });
   const [doc, setDoc] = useState<PdfDoc | null>(null);
   const [base, setBase] = useState<Size>({ w: 595, h: 842 });
@@ -53,7 +61,7 @@ export function PdfViewer({ title, load, notices = [], links, onClose, pageExtra
         const vp = p1.getViewport({ scale: 1 });
         p1.cleanup();
         setBase({ w: vp.width, h: vp.height });
-        setScale(fitWidthScale(scroller.current?.clientWidth ?? 900, vp.width));
+        setScale(fitWidthScale(fitW(scroller.current?.clientWidth), vp.width));
         setDoc(opened.doc);
         setState({ kind: 'ready', source });
       } catch (e) {
@@ -148,8 +156,9 @@ export function PdfViewer({ title, load, notices = [], links, onClose, pageExtra
   };
 
   return (
-    <Modal title={`원문 PDF — ${title}`} onClose={onClose} className="modal-pdf">
+    <Modal title={modalTitle ?? `원문 PDF — ${title}`} onClose={onClose} className="modal-pdf">
       {notices.map((n) => <p key={n} className="notice small pdf-notice">{n}</p>)}
+      {header && <div className="pdf-header">{header}</div>}
       {state.kind !== 'ready' ? (
         <div className={state.kind === 'error' ? 'pdf-state error' : 'pdf-state'}>
           {state.kind === 'loading' ? <span className="spinner" aria-hidden /> : null}
@@ -169,7 +178,7 @@ export function PdfViewer({ title, load, notices = [], links, onClose, pageExtra
             <button className="btn btn-sm" onClick={() => zoomTo(nextZoom(scale, -1))} aria-label="축소">−</button>
             <span className="small pdf-zoom">{Math.round(scale * 100)}%</span>
             <button className="btn btn-sm" onClick={() => zoomTo(nextZoom(scale, 1))} aria-label="확대">＋</button>
-            <button className="btn btn-sm" onClick={() => zoomTo(fitWidthScale(scroller.current?.clientWidth ?? 900, base.w))}>폭 맞춤</button>
+            <button className="btn btn-sm" onClick={() => zoomTo(fitWidthScale(fitW(scroller.current?.clientWidth), base.w))}>폭 맞춤</button>
             <span className="pdf-sep" />
             <form onSubmit={(e) => { e.preventDefault(); void search(); }} className="pdf-search">
               <input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="본문 검색" aria-label="PDF 본문 검색" />
@@ -197,7 +206,7 @@ export function PdfViewer({ title, load, notices = [], links, onClose, pageExtra
           <div className="pdf-scroll" ref={scroller}>
             {Array.from({ length: total }, (_, i) => i + 1).map((n) => {
               const s = sizes[n] ?? base;
-              return (
+              const pageBox = (
                 <div
                   key={n}
                   data-page={n}
@@ -210,6 +219,12 @@ export function PdfViewer({ title, load, notices = [], links, onClose, pageExtra
                   {pageExtra?.(n)}
                 </div>
               );
+              return pageAside ? (
+                <div key={n} className="pdf-row">
+                  {pageBox}
+                  <div className="pdf-aside" style={{ width: ASIDE_W }}>{pageAside(n)}</div>
+                </div>
+              ) : pageBox;
             })}
           </div>
         </>
