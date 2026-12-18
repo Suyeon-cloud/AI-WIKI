@@ -120,6 +120,8 @@ export interface Material {
   triage?: MaterialTriage;
   // ── 공개 원문 PDF 확보 기록 ──
   pdfSource?: PdfSource;
+  /** Drive에 이미 있던 PDF를 제목 매칭으로 연결한 기록 (연구자 승인 시에만 저장, 열람용 — 원문 추출·분석 상태와 무관) */
+  drivePdf?: DrivePdfLink;
   // ── 다수 논문 종합 분석용 비교 카드 (목적·방법·대상·결과·한계) ──
   compare?: CompareCard;
 }
@@ -141,6 +143,15 @@ export interface PdfCandidate {
   year?: number;
 }
 /** 공개 원문 탐색·저장 기록 (원문 텍스트는 fulltext, PDF 파일은 연구자 Drive에 보관) */
+export interface DrivePdfLink {
+  fileId: string;
+  /** 연결 당시 Drive 파일 이름 */
+  name: string;
+  /** 매칭 방식: 제목 정확 일치 · 유사 · 연구자 직접 선택 */
+  match: 'exact' | 'similar' | 'manual';
+  linkedAt: string;
+}
+
 export interface PdfSource {
   status: PdfStatus;
   provider?: PdfProvider; // 원문 위치를 알려 준 곳

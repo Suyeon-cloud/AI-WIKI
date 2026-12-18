@@ -988,3 +988,7 @@ input[type='radio'], input[type='checkbox'], input[type='range'] { width: auto; 
 .pdf-page .textLayer br::selection { background: transparent; }
 .pdf-page .textLayer .endOfContent { display: block; position: absolute; inset: 100% 0 0; z-index: 0; cursor: default; user-select: none; }
 .pdf-page .textLayer span.pdf-hit { background: rgb(255 200 0 / 0.45); border-radius: 2px; }
+
+/* ───────── Drive PDF 자동 매칭 ───────── */
+.drive-match-folder { display: flex; flex-direction: column; gap: 8px; margin: 10px 0 14px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: #faf9f6; }
+.drive-match-subfolders { display: flex; flex-wrap: wrap; gap: 6px; }

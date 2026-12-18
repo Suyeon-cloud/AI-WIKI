@@ -165,6 +165,22 @@ export function FullTextPanel({ m }: { m: Material }) {
       ) : (
         <p className="muted small">PDF를 등록하면 이 브라우저에서 글자를 추출하고 장·절로 나눕니다. 원문 기반 분석은 PDF 전체가 아니라 초록·서론·결론과 주제 관련 장·절을 골라 최대 24,000자만 AI에 보냅니다 (참고문헌 제외).</p>
       )}
+      {m.drivePdf && (
+        <p className="small">
+          <span className="ok-tag">Drive PDF 연결됨</span> {m.drivePdf.name}
+          <span className="muted"> ({m.drivePdf.match === 'exact' ? '제목 정확 일치' : m.drivePdf.match === 'similar' ? '제목 유사' : '직접 선택'}로 연결 · 열람용)</span>{' '}
+          <button
+            className="link small"
+            onClick={() => {
+              if (!window.confirm('이 자료의 Drive PDF 연결만 해제합니다. Drive 파일과 원문·분석 기록은 그대로입니다. 계속할까요?')) return;
+              dispatch({ type: 'update', id: m.id, patch: { drivePdf: undefined } });
+              toast('Drive PDF 연결을 해제했습니다.', 'info');
+            }}
+          >
+            연결 해제
+          </button>
+        </p>
+      )}
       {warnings.length > 0 && (
         <ul className="warn-list small">
           {warnings.map((w) => <li key={w}>{w}</li>)}

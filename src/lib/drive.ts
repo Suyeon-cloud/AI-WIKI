@@ -367,6 +367,32 @@ export async function browseFolder(folderId: string): Promise<DriveEntry[]> {
   return ((await res.json()) as { files: DriveFile[] }).files.map((f) => ({ ...f, isFolder: f.mimeType === FOLDER_MIME }));
 }
 
+/**
+ * 폴더의 PDF 파일 목록 (이름·크기 등 정보만 — 파일 내용은 받지 않음). 하위 폴더 포함은 depth만큼, 최대 max개.
+ * Drive PDF 자동 매칭에서 쓴다. 기존 권한(drive.readonly) 안에서 목록만 읽는다.
+ */
+export async function listFolderPdfs(folderId: string, o: { depth?: number; max?: number } = {}): Promise<(DriveFile & { folderPath: string })[]> {
+  const max = o.max ?? 1000;
+  const out: (DriveFile & { folderPath: string })[] = [];
+  const walk = async (id: string, path: string, depth: number): Promise<void> => {
+    let pageToken = '';
+    const folders: { id: string; name: string }[] = [];
+    do {
+      const q = `'${id}' in parents and trashed=false and (mimeType='application/pdf' or mimeType='${FOLDER_MIME}')`;
+      const res = await call(`${API}/files?${new URLSearchParams({ q, orderBy: 'name', pageSize: '500', fields: 'nextPageToken,files(id,name,mimeType,modifiedTime,size)', spaces: 'drive', ...(pageToken ? { pageToken } : {}) })}`);
+      const j = (await res.json()) as { files: DriveFile[]; nextPageToken?: string };
+      for (const f of j.files) {
+        if (f.mimeType === FOLDER_MIME) folders.push({ id: f.id, name: f.name });
+        else if (out.length < max) out.push({ ...f, folderPath: path });
+      }
+      pageToken = j.nextPageToken ?? '';
+    } while (pageToken && out.length < max);
+    if (depth > 0) for (const f of folders) if (out.length < max) await walk(f.id, path ? `${path}/${f.name}` : f.name, depth - 1);
+  };
+  await walk(folderId, '', o.depth ?? 0);
+  return out;
+}
+
 /** 이름으로 내 Drive 검색 (PDF·Markdown·텍스트) */
 export async function searchDrive(text: string): Promise<DriveEntry[]> {
   const q = `name contains '${esc(text)}' and trashed=false and (mimeType='application/pdf' or mimeType='text/markdown' or mimeType='text/plain' or mimeType='application/json' or mimeType='${FOLDER_MIME}')`;

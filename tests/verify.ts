@@ -21,6 +21,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { EXTRA_PAGES, LEGACY_PAGES, NAV, navKeyOf, pageOfHash } from '../src/lib/nav';
 import { DRIVE_BLOCKED_TEXT, NO_PDF, ZOOM_STEPS, canvasRatio, clampPage, driveViewUrl, findInPages, fitWidthScale, nextZoom, pdfViewPlan, renderWindow, spanHits } from '../src/lib/pdf-view';
+import { driveMatchTargets, linkedDriveFileIds, matchDrivePdfs, normTitle, planDriveLinks, titleSimilarity as driveTitleSimilarity } from '../src/lib/drive-match';
 import { REF_GROUP_ORDER, groupReferences, planReferences } from '../src/lib/reference-list';
 import { checkView, viewBlockReason, viewHash, viewState } from '../src/lib/base-view';
 import { TRIAGE_BATCH, TRIAGE_BATCH_INPUT_TOKENS, effectiveTriage, filterTriage, finalOnStaleView, finalSelectedIds, matchTriage, needsRejudge, parseTriageBatch, perCallOverLimit, planTriage, reviewNeeded, runTriage, triageSource, triageSummary, triageViewState, withAiTriage, withFinalTriage, withResearcherEdit, withoutFinalTriage, type TriageGenerate } from '../src/lib/triage';
@@ -2989,6 +2990,7 @@ async function reattachPdfTests() {
   referenceOrderTests();
   privacyTests();
   pdfViewerTests();
+  driveMatchTests();
   console.log(`\n${failed ? '실패' : '모두 통과'}: ${passed}건 통과, ${failed}건 실패`);
   process.exit(failed ? 1 : 0);
 })().catch((e) => {
@@ -3249,4 +3251,73 @@ function pdfViewerTests() {
   ok(/loadPdfChecked/.test(viewPart) && /downloadBlob/.test(viewPart) && !/saveFullText|savePdfChecked|extract\(|dispatch\(|manualDriveUpload/.test(viewPart), '원문 PDF 보기: 기기·Drive에서 읽기만 (재등록·재추출·Drive 업로드 없음)');
   ok(read('src/lib/drive.ts').includes("const SCOPE = 'openid email profile https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/drive.readonly';"), 'Drive 권한 범위 그대로');
   ok(read('src/pages/Library.tsx').includes('원문 열기 ↗'), '기존 원문 새 탭 열기 유지');
+}
+
+
+/** 17-34. Drive PDF 자동 매칭: 제목 정규화 · 정확/유사/중복/미매칭 · 기존 연결 제외 · 승인 전 변경 없음 · 승인 시 열람 정보만 */
+function driveMatchTests() {
+  section('17-34. Drive PDF 자동 매칭: 정규화 · 정확·유사·중복·미매칭 · 중복·잘못된 연결 방지 · 승인 시 열람 정보만');
+  const read = (f: string) => readFileSync(join(process.cwd(), f), 'utf8');
+  ok(normTitle(' AI 모션그래픽:  문화교육 연구.PDF') === 'ai모션그래픽문화교육연구' && normTitle('「中国电视剧」 연구 (2024)') === '中国电视剧연구2024', '제목 정규화: 공백·문장부호·괄호·확장자 무시, 한글·한자·영문·숫자 유지');
+  ok(driveTitleSimilarity('AI 모션그래픽을 활용한 문화교육 콘텐츠: 중국 드라마 사례', '김민지_AI 모션그래픽을 활용한 문화교육 콘텐츠_2024.pdf') >= 0.82, '유사: 파일 이름이 제목 일부를 담음 (저자_제목_연도)');
+  ok(driveTitleSimilarity('한중 가족극의 기호학적 분석', '드라마 수용자 댓글 연구') < 0.5, '다른 제목은 낮은 유사도');
+  const ft = { hash: 'h', fileName: 'scan_0001.pdf', pages: 10, chars: 100, sections: 1, savedAt: '2026-11-01T00:00:00.000Z', cloud: true, origin: 'manual' as const };
+  const mk = (id: string, title: string, extra: Record<string, unknown> = {}) => normalizeMaterial({ id, title, sourceType: 'PDF', createdAt: '2026-11-01T00:00:00.000Z', projectId: 'PD', abstract: '초록', analysis: { summary: '요약' }, ...extra })!;
+  const A = mk('A', 'AI 모션그래픽 문화교육 연구');
+  const B = mk('B', '중국 드라마 수용자 반응: 유튜브 댓글 분석');
+  const C = mk('C', '한중 가족극의 기호학');
+  const D = mk('D', '같은 제목 논문');
+  const E = mk('E', '전혀 다른 주제 연구');
+  const F = mk('F', '원문 파일 이름으로 찾는 자료', { fulltext: ft });
+  const G = mk('G', '이미 연결된 자료', { drivePdf: { fileId: 'DriveFile_LINKED', name: 'x.pdf', match: 'exact', linkedAt: '2026-11-01T00:00:00.000Z' } });
+  const H = mk('H', '앱이 올린 원본 자료', { fulltext: { ...ft, drive: { fileId: 'DriveFile_UPLOAD' } } });
+  const all = [A, B, C, D, E, F, G, H];
+  eq(driveMatchTargets(all).map((m) => m.id), ['A', 'B', 'C', 'D', 'E', 'F'], '기존 연결 자료 제외 (매칭 연결·앱 업로드 원본)');
+  ok(linkedDriveFileIds(all).has('DriveFile_LINKED') && linkedDriveFileIds(all).has('DriveFile_UPLOAD'), '이미 쓰인 Drive 파일 목록');
+  const file = (id: string, name: string) => ({ id: `DriveFile_${id}`, name });
+  const files = [
+    file('a', 'AI_모션그래픽 문화교육 연구.pdf'),
+    file('b', '홍길동_중국 드라마 수용자 반응_2023.pdf'),
+    file('d1', '같은 제목 논문.pdf'), file('d2', '같은 제목 논문 .PDF'),
+    file('f', 'scan_0001.pdf'),
+    file('x', '관계없는 파일.pdf'),
+    file('LINKED', 'AI 모션그래픽 문화교육 연구.pdf'),
+  ];
+  const before = JSON.stringify(all);
+  const r = matchDrivePdfs(driveMatchTargets(all), files, linkedDriveFileIds(all));
+  const row = (id: string) => r.rows.find((x) => x.materialId === id)!;
+  ok(row('A').status === 'exact' && row('A').proposed === 'DriveFile_a', '정확: 정규화한 이름 일치 → 제안 (다른 자료에 연결된 같은 이름 파일은 제외)');
+  ok(row('B').status === 'similar' && row('B').proposed === 'DriveFile_b', '유사: 제목을 담은 파일 이름 → 제안 (승인 전 확인)');
+  ok(row('D').status === 'duplicate' && !row('D').proposed && row('D').candidates.length === 2, '중복: 같은 이름 파일 2개 → 제안 없이 연구자가 고름');
+  ok(row('C').status === 'none' && row('E').status === 'none' && !row('C').proposed, '미매칭: 닮은 파일 없음');
+  ok(row('F').status === 'exact' && row('F').proposed === 'DriveFile_f', '원문 파일 이름 일치도 정확 (다시 연결과 같은 기준)');
+  ok(r.alreadyLinked.includes('DriveFile_LINKED') && r.unusedFiles.includes('DriveFile_x'), '이미 연결된 파일·매칭 안 된 파일 따로 표시');
+  // 한 파일이 두 자료와 같은 이름이면 둘 다 중복
+  const twin = matchDrivePdfs([mk('T1', '공통 제목'), mk('T2', '공통 제목')], [file('t', '공통 제목.pdf')]);
+  ok(twin.rows.every((x) => x.status === 'duplicate' && !x.proposed), '한 파일이 여러 자료와 일치 → 모두 중복 (자동 제안 없음)');
+  ok(JSON.stringify(all) === before, '매칭 계산만으로는 자료가 바뀌지 않음 (승인 전 변경 없음)');
+  // 승인 직전 다시 확인
+  const now = new Date('2026-12-18T00:00:00.000Z');
+  const plan = planDriveLinks([
+    { materialId: 'A', fileId: 'DriveFile_a', match: 'exact' },
+    { materialId: 'B', fileId: 'DriveFile_b', match: 'similar' },
+    { materialId: 'C', fileId: 'DriveFile_d1', match: 'manual' },
+    { materialId: 'D', fileId: 'DriveFile_d1', match: 'manual' },
+    { materialId: 'E', fileId: 'DriveFile_LINKED', match: 'manual' },
+    { materialId: 'G', fileId: 'DriveFile_x', match: 'manual' },
+    { materialId: 'F', fileId: 'DriveFile_nope', match: 'manual' },
+  ], all, files, now);
+  eq(plan.patches.map((p) => p.id), ['A', 'B'], '승인: 확인된 짝만 연결');
+  eq(plan.rejected.map((x) => `${x.materialId}:${x.reason}`), ['C:같은 파일을 여러 자료에 고름', 'D:같은 파일을 여러 자료에 고름', 'E:다른 자료에 이미 연결된 파일', 'G:이미 Drive 원본이 연결된 자료', 'F:고른 폴더 목록에 없는 파일'], '중복 연결·이미 연결된 파일·자료·목록 밖 파일은 막음');
+  eq(plan.patches[0], { id: 'A', drivePdf: { fileId: 'DriveFile_a', name: 'AI_모션그래픽 문화교육 연구.pdf', match: 'exact', linkedAt: '2026-12-18T00:00:00.000Z' } }, '승인 시 저장: 열람용 Drive 연결 정보만 (원문·분석 필드 없음)');
+  // 저장·복원과 기존 상태 보존
+  const linkedA = normalizeMaterial({ ...A, drivePdf: plan.patches[0].drivePdf })!;
+  ok(linkedA.drivePdf?.fileId === 'DriveFile_a' && linkedA.analysis?.summary === A.analysis?.summary && linkedA.abstract === A.abstract && !linkedA.fulltext && linkedA.bibStatus === A.bibStatus, '연결 저장·복원: 원문 추출·분석·서지 상태는 그대로');
+  ok(!normalizeMaterial({ ...A, drivePdf: { fileId: 'bad id!', name: 'x' } })!.drivePdf && normalizeMaterial({ ...F, drivePdf: { fileId: 'DriveFile_f', name: 'scan_0001.pdf', match: 'exact', linkedAt: '' } })!.fulltext?.hash === 'h', '잘못된 연결 기록은 버리고, 원문 기록은 그대로');
+  eq(pdfViewPlan(linkedA, 'connected'), { tryLocal: false, driveFileId: 'DriveFile_a' }, '연결 후 STEP 06 뷰어로 Drive 원본 열람');
+  // 권한·다운로드
+  const panel = read('src/components/DriveMatchPanel.tsx');
+  ok(!/uploadBinary|uploadNewPdf|saveFullText|savePdf|buildFullText|readPdf|generate\(|ensureProjectFolders|permissions/.test(panel), '매칭 화면: 업로드·원문 저장·추출·분석·폴더 생성·공유 설정 없음');
+  ok((panel.match(/downloadBlob\(/g) ?? []).length === 1 && /loadPreview/.test(panel), '파일 내용은 ‘원문 보기’를 누를 때만 받음 (확인용, 저장 안 함)');
+  ok(read('src/lib/drive.ts').includes("const SCOPE = 'openid email profile https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/drive.readonly';"), 'Drive 권한 범위 그대로');
 }

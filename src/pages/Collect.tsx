@@ -12,6 +12,7 @@ import { ObsidianSync } from '../components/ObsidianSync';
 import { useConnections } from '../components/Sidebar';
 import { useNav } from '../components/ProjectDialog';
 import { PdfAcquirePanel } from '../components/PdfAcquirePanel';
+import { DriveMatchPanel } from '../components/DriveMatchPanel';
 import { restorePicks } from '../lib/analysis-picks';
 import { Library } from './Library';
 import { References } from './References';
@@ -25,7 +26,7 @@ const TABS: { key: Tab; label: string; desc: string }[] = [
   { key: 'web', label: '웹 자료', desc: 'URL과 제목으로 등록' },
   { key: 'youtube', label: 'YouTube', desc: '영상 링크 등록' },
   { key: 'file', label: 'Markdown · 파일', desc: '.md · .txt · 백업 JSON' },
-  { key: 'oa', label: 'PDF 원문 확보', desc: '공개 원문 찾기 · Drive 보관' },
+  { key: 'oa', label: 'PDF 원문 확보', desc: '공개 원문 · Drive PDF 매칭' },
   { key: 'bib', label: '서지정보', desc: '서지사항 확인·입력' },
 ];
 
@@ -211,7 +212,12 @@ export function Collect({ initialTab = 'search' }: { initialTab?: CollectTab }) 
       )}
 
       {/* 자료 분석에 있던 'PDF 원문 확보'를 수집·조사 단계로 옮김 (기능·대상 기준 동일) */}
-      {tab === 'oa' && <PdfAcquirePanel key={project.id} project={project} materials={materials} picked={oaPicked} />}
+      {tab === 'oa' && (
+        <>
+          <PdfAcquirePanel key={project.id} project={project} materials={materials} picked={oaPicked} />
+          <DriveMatchPanel key={`dm-${project.id}`} project={project} materials={materials} />
+        </>
+      )}
 
       {/* 예전 '참고문헌' 화면의 서지정보 입력 부분 (참고문헌 목록·내보내기는 통합 집필) */}
       {tab === 'bib' && <References />}

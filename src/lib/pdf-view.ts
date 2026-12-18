@@ -23,7 +23,8 @@ export const NO_PDF = '이 자료에는 확보된 원본 PDF가 없습니다. �
 
 export function pdfViewPlan(m: Material, driveStatus: DriveStatus): PdfViewPlan {
   const tryLocal = !!m.fulltext;
-  const driveFileId = pdfDriveState(m)?.fileId || undefined;
+  // Drive 원본: 앱이 올린 파일(직접 등록·공개 원문) → Drive PDF 매칭으로 연결한 파일
+  const driveFileId = pdfDriveState(m)?.fileId || m.drivePdf?.fileId || undefined;
   const driveBlocked = !driveFileId || driveStatus === 'connected' || driveStatus === 'connecting' ? undefined : driveStatus === 'expired' ? 'expired' : driveStatus === 'unconfigured' ? 'unconfigured' : 'disconnected';
   return { tryLocal, ...(driveFileId ? { driveFileId } : {}), ...(driveBlocked ? { driveBlocked } : {}), ...(!tryLocal && !driveFileId ? { empty: NO_PDF } : {}) };
 }

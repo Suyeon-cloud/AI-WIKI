@@ -25,6 +25,7 @@ import {
   type ResearchSettings,
   type SourceType,
   type TranscriptSummary,
+  type DrivePdfLink,
   type FullTextInfo,
   type ViewStatus,
   type WritingState,
@@ -81,6 +82,13 @@ function normAnalysis(x: unknown): Analysis | undefined {
     viewHash: nonEmpty(x.viewHash),
     usage: isObj(x.usage) && typeof x.usage.inputTokens === 'number' && typeof x.usage.outputTokens === 'number' && typeof x.usage.costUsd === 'number' ? { inputTokens: x.usage.inputTokens, outputTokens: x.usage.outputTokens, costUsd: x.usage.costUsd } : undefined,
   };
+}
+
+/** Drive PDF 연결 기록 (형식이 맞지 않으면 버림 — 다른 기록에는 영향 없음) */
+function normDrivePdf(x: unknown): DrivePdfLink | undefined {
+  if (!isObj(x) || typeof x.fileId !== 'string' || !/^[A-Za-z0-9_-]{10,200}$/.test(x.fileId)) return undefined;
+  const match = x.match === 'exact' || x.match === 'similar' || x.match === 'manual' ? x.match : 'manual';
+  return { fileId: x.fileId, name: (str(x.name) ?? '').slice(0, 300), match, linkedAt: isoDate(x.linkedAt) ?? '' };
 }
 
 function normFullText(x: unknown): FullTextInfo | undefined {
@@ -222,6 +230,7 @@ export function normalizeMaterial(x: unknown, fallbackTitle?: string): Material 
     importedFrom: (['KCI PDF', 'KCI Open API', 'PDF', 'Google Drive', 'Obsidian', '직접 입력'] as const).find((v) => v === x.importedFrom),
     triage: normTriage(x.triage),
     pdfSource: normPdfSource(x.pdfSource),
+    drivePdf: normDrivePdf(x.drivePdf),
     compare: normCompare(x.compare),
   };
   // 저장된 상태값을 믿지 않고 서지정보 내용으로 판단 (유형별 필수 항목이 모두 있어야 '입력됨')
