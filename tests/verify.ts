@@ -24,6 +24,7 @@ import { DRIVE_BLOCKED_TEXT, NO_PDF, ZOOM_STEPS, canvasRatio, clampPage, driveVi
 import { driveMatchTargets, linkedDriveFileIds, matchDrivePdfs, normTitle, planDriveLinks, titleSimilarity as driveTitleSimilarity } from '../src/lib/drive-match';
 import { cleanOcrText, composeOcrPages, defaultLangs, formatRanges, langKey, ocrFullTextInfo, ocrInfo, ocrNotice, ocrScale, parsePages, planOcrRun } from '../src/lib/ocr';
 import { addsFacts, applyIssues, approveChapterDraft, chapterStatus, estimateReview, issueRows, pushHistory, putDraft, restoreVersion, reviewChunks, splitChapter, summaryKey, versionsOf, HISTORY_PER_CHAPTER } from '../src/lib/integration-review';
+import { DEGREE_MIN, bodyGrid, chapterLines, estimatePages, pageStatus } from '../src/lib/page-estimate';
 import { REF_GROUP_ORDER, groupReferences, planReferences } from '../src/lib/reference-list';
 import { checkView, viewBlockReason, viewHash, viewState } from '../src/lib/base-view';
 import { TRIAGE_BATCH, TRIAGE_BATCH_INPUT_TOKENS, effectiveTriage, filterTriage, finalOnStaleView, finalSelectedIds, matchTriage, needsRejudge, parseTriageBatch, perCallOverLimit, planTriage, reviewNeeded, runTriage, triageSource, triageSummary, triageViewState, withAiTriage, withFinalTriage, withResearcherEdit, withoutFinalTriage, type TriageGenerate } from '../src/lib/triage';
@@ -503,7 +504,7 @@ async function footnoteTests() {
   const base = sampleThesis as unknown as ThesisDoc;
   // 학위논문 기준값: STEP 09-B에서 예시 원고(제목 3줄·부제목 2줄)의 겉표지가 쪽을 넘던 것을 빈 줄만 줄여 맞추면서 바뀜.
   // 글자 줄·순서는 그대로임을 아래 '양식 유무' 비교와 표지 쪽 맞춤 검사에서 확인한다.
-  eq(await sha({ ...base, docType: '학위논문' }), '67486b3b646f967266251cef810e0948552853dc1cb28c5318743e74042454c4', '각주 없는 학위논문 HWPX 기준 출력 (표지 쪽 맞춤 반영)');
+  eq(await sha({ ...base, docType: '학위논문' }), '937d2d779e53b6300765ecb896904d46f4126ba31cdd4949c91e0ea75236a895', '각주 없는 학위논문 HWPX 기준 출력 (표지 쪽 맞춤 · 서식 7 초록 간격 반영)');
   eq(await sha({ ...base, docType: '학술지논문', journal: '시험용 학술지', affiliation: '시험용 소속' }), 'b39f54d5d395447bbc8f2562b34668bb97c3261ae6f7471f5091486bfd9582c7', '각주 없는 학술지논문 HWPX는 기존 출력과 동일');
 }
 
@@ -2995,6 +2996,7 @@ async function reattachPdfTests() {
   driveMatchTests();
   ocrTests();
   integrationTests();
+  formatAndPagesTests();
   console.log(`\n${failed ? '실패' : '모두 통과'}: ${passed}건 통과, ${failed}건 실패`);
   process.exit(failed ? 1 : 0);
 })().catch((e) => {
@@ -3448,4 +3450,43 @@ function integrationTests() {
   const card = read('src/components/IntegrationReviewCard.tsx');
   ok(/for \(const c of todo\)/.test(card) && /save\(r\)/.test(card) && card.includes('이어서 검토') && card.includes('abort()') && card.includes('maxCostUsd'), '검토: 남은 조각만 · 조각마다 저장(실패 후 이어서) · 중단 · 비용 한도 확인');
   ok(!/set\(\{ chapters/.test(card) && /applyIssues\(t, sel\)/.test(card) && card.includes('window.confirm(`고른 제안'), '검토 카드는 승인한 제안만 원고에 반영');
+}
+
+
+/** 17-37. 외대 서식 대조 반영(서식 7 초록) · 분량 추정 · 연구자 직접 완료 표시 */
+function formatAndPagesTests() {
+  section('17-37. 학위논문 서식(서식 5·7) · 예상 쪽수 · 기준·목표 · 연구자 완료 표시');
+  const read = (f: string) => readFileSync(join(process.cwd(), f), 'utf8');
+  const doc: ThesisDoc = { degree: '석사', titleKo: '논문 제목', titleEn: 'English Title', department: '미디어학과', departmentEn: 'Media', student: '홍길동', studentEn: 'Gil-Dong Hong', advisor: '김교수', year: '2026', month: '12', abstractKo: '국문 초록 본문.', keywordsKo: ['드라마'], abstractEn: 'Abstract body.', keywordsEn: 'drama', chapters: [{ title: 'Ⅰ. 서론', text: '## 1. 목적\n본문.' }], references: ['홍길동. (2021). 논문. 학술지, 1(1), 1-2.'] };
+  const { header: hdr, section: sec } = thesisXml(doc);
+  ok(sec.includes('>초       록<') && !sec.includes('국 문 초 록'), '서식 7: 국문 초록 제목 \u2018초 록\u2019');
+  ok(sec.includes('>ABSTRACT<') && sec.includes('Hankuk University of Foreign Studies') && sec.includes('Department of Media'), '서식 7: ABSTRACT 성명·소속 유지');
+  // 초록 제목 위 2 cm(장 제목 아래 1600 포함) · 아래 1.5 cm · 소속 아래 1 cm
+  const mmU = (v: number) => Math.round((v * 7200) / 25.4);
+  ok(hdr.includes(`<hc:prev value="${mmU(20) - 1600}"`) && hdr.includes(`<hc:next value="${mmU(15)}"`) && hdr.includes(`<hc:next value="${mmU(10)}"`), '서식 7 간격: 2 cm · 1.5 cm · 1 cm 문단 간격');
+  ok(sec.includes('pos="BOTTOM_CENTER"') && sec.includes(`left="${mmU(30)}" right="${mmU(20)}"`) && sec.includes(`width="${mmU(190)}" height="${mmU(260)}"`), '서식 5: 19×26 cm · 좌 3 · 우 2 cm · 쪽 번호 아래 가운데 (그대로)');
+  ok(sec.includes('이 논문을 석사학위청구논문으로 제출합니다.') && sec.includes('이 논문을 홍길동의 석사학위 논문으로 인정함.') && (sec.match(/심사위원/g) ?? []).length === 3, '서식 3·4: 심사청구서·인정서 문구 · 석사 심사위원 3인 (그대로)');
+  ok(buildThesisHwpx(doc).length > 1000 && buildThesisHwpx({ ...doc, docType: '학술지논문' }).length > 1000, 'HWPX 출력 정상 (학위·학술지)');
+  ok(!thesisXml({ ...doc, docType: '학술지논문' }).section.includes('>초       록<'), '학술지 원고는 그대로 (국문초록)');
+  // 분량 추정
+  const g = bodyGrid();
+  ok(g.charsPerLine === 36 && g.linesPerPage === 27, '지면 격자: 본문 폭 14 cm · 11pt → 한 줄 36자, 높이 19.5 cm · 180% → 27줄');
+  ok(chapterLines('## 1. 절\n' + '가'.repeat(70)) === 3 + 2.5 + 2 && chapterLines('본문[^1]\n[^1]: 각주 정의') === 4, '줄 수: 장 제목·절 제목·문단 줄 나눔 · 각주 정의 제외');
+  const big = { chapters: [{ id: 'a', title: 'Ⅰ', sections: [], text: Array.from({ length: 60 }, () => '가'.repeat(300)).join('\n') }, { id: 'b', title: 'Ⅱ', sections: [], text: '' }], abstractKo: 'x', abstractEn: 'y' };
+  const e = estimatePages(big, { references: 30, figures: [{ kind: '표', chapterId: 'a', rows: 10 }] });
+  ok(e.chapters[0].pages === Math.ceil((3 + 60 * 9 + 13) / 27) && e.chapters[1].pages === 0, '장별 예상 쪽 (표 행 포함, 빈 장 0쪽)');
+  ok(e.front === 4 + 1 + 1 + 1 && e.back === Math.ceil((3 + 75) / 27) + 1 && e.total === e.front + e.body + e.back, '전체 = 앞부분(표지·초록·목차·표 목차) + 본문 + 참고문헌·ABSTRACT');
+  eq(DEGREE_MIN, { 석사: 60, 박사: 120 }, '기준 쪽수: 석사 60 · 박사 120');
+  const ps = pageStatus(55, '석사', { min: 70, max: 80 });
+  ok(!ps.meetsMin && ps.short === 5 && ps.goal?.inRange === false && pageStatus(75, '석사', { min: 70, max: 80 }).goal?.inRange === true && pageStatus(130, '박사').meetsMin, '기준 충족·부족 쪽수·목표 범위');
+  // 완료는 연구자 표시만
+  const long = { id: 'x', title: 'Ⅰ', sections: [], text: '가'.repeat(20000) };
+  eq(chapterStatus([long]).map((r) => r.state), ['작성 중'], '글자 수가 많아도 자동으로 완료 판정하지 않음');
+  eq(chapterStatus([{ ...long, done: true }]).map((r) => r.state), ['완료'], '연구자가 완료로 표시한 장만 완료');
+  ok(reviewChunks([{ id: 'e', title: 'Ⅱ', sections: [], text: '', done: true }], 'f', 'm', []).chunks.length === 0, '빈 장은 완료 표시가 있어도 검토하지 않음');
+  const th = normalizeThesis({ projectId: 'P', chapters: [{ id: 'a', title: 'Ⅰ', text: 'x', done: true }, { id: 'b', title: 'Ⅱ', text: 'y', done: 'yes' }], pageGoal: { min: 70, max: 80.5 } })!;
+  ok(th.chapters[0].done === true && th.chapters[1].done === undefined && th.pageGoal?.min === 70 && th.pageGoal.max === undefined, '완료 표시·목표 저장·복원 (잘못된 값은 버림)');
+  ok(normalizeThesis({ projectId: 'P', chapters: [] })!.pageGoal === undefined, '기존 원고는 목표 없음 그대로');
+  const card = read('src/components/PageEstimateCard.tsx');
+  ok(card.includes('예상') && card.includes('실제 쪽수는 HWPX를 한글에서 열어 확인') && card.includes('연구자가 직접 표시'), '화면: 예상 쪽수 명시 · 한글 확인 안내 · 직접 완료 표시');
 }

@@ -362,6 +362,8 @@ export interface ThesisChapter {
   sections: string[]; // '1. 연구의 필요성 및 목적'
   text: string; // 본문 (절 제목은 '## 1. ...' 형식으로 포함)
   citedIds?: string[]; // AI가 이 장을 쓸 때 인용했다고 알린 자료 id (없으면 기록 없음 — 이전 원고)
+  /** 연구자가 직접 '작성 완료'로 표시한 장 (글자 수로 판정하지 않음) */
+  done?: boolean;
 }
 export interface ThesisDraft {
   projectId: string;
@@ -392,6 +394,8 @@ export interface ThesisDraft {
   drafts?: PendingDraft[];
   /** 통합 검토 결과 (조각별 결과는 같은 내용이면 재사용) */
   review?: IntegrationReview;
+  /** 연구자가 정한 분량 목표 (예상 쪽수 기준, 예: 70~80쪽) */
+  pageGoal?: { min?: number; max?: number };
 }
 export interface ChapterVersion { id: string; chapterId: string; title: string; text: string; citedIds?: string[]; at: string; reason: string }
 export interface PendingDraft {

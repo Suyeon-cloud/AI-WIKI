@@ -6,7 +6,7 @@
  *  - 겉표지(1) · 속표지(2): ○○학위논문 / 논문 제목 / -부제목- / 한국외국어대학교 대학원 / ○○학과 / 성명
  *  - 심사청구서(3): 지도 ○○○ 교수 / 이 논문을 ○○학위청구논문으로 제출합니다.
  *  - 인정서(4): 이 논문을 ○○○의 ○○학위 논문으로 인정함. / 심사위원 (인) — 석사 3인, 박사 5인
- *  - 논문초록(7): ABSTRACT, 영문 제목, 성명·소속(Department of …, Graduate School, Hankuk University of Foreign Studies)
+ *  - 논문초록(7): '초 록' / ABSTRACT, 제목 위 2 cm · 아래 1.5 cm, 성명·소속(Department of …, Graduate School, Hankuk University of Foreign Studies), 소속 아래 1 cm
  *
  * 한글(한컴오피스)이 만든 빈 문서의 header.xml을 바탕으로 글자·문단 모양을 추가하고 본문(section0.xml)을 만든다.
  * 줄 배치 정보(linesegarray)는 넣지 않아 한글이 열 때 다시 계산한다.
@@ -78,7 +78,7 @@ const CHARS: Record<CharKey, { size: number; bold?: boolean }> = {
   small: { size: 10 },
 };
 
-type ParaKey = 'body' | 'center' | 'chapter' | 'section' | 'left' | 'ref' | 'right';
+type ParaKey = 'body' | 'center' | 'chapter' | 'section' | 'left' | 'ref' | 'right' | 'absTitle' | 'absAffil';
 interface ParaSpec {
   align: 'JUSTIFY' | 'CENTER' | 'LEFT' | 'RIGHT';
   intent?: number;
@@ -96,14 +96,19 @@ const PARAS: Record<ParaKey, ParaSpec> = {
   left: { align: 'LEFT', line: 180 },
   ref: { align: 'JUSTIFY', intent: -pt(11) * 3, left: 0, next: 300, line: 160 }, // 내어쓰기
   right: { align: 'RIGHT', line: 160 },
+  // 논문초록(서식 7): 제목 위 2 cm(초록 제목 아래 간격 포함), 제목 아래 1.5 cm, 소속 아래 1 cm — 뒤에 덧붙여 기존 모양 id는 그대로
+  absTitle: { align: 'CENTER', prev: mm(20) - 1600, next: mm(15), line: 160, keepWithNext: true },
+  absAffil: { align: 'RIGHT', next: mm(10), line: 160 },
 };
+/** 본문 글자·문단 모양 (분량 추정에서 같은 값을 쓴다) */
+export const BODY_METRICS = { sizePt: CHARS.body.size, linePct: PARAS.body.line ?? 180 } as const;
 
 /**
  * header.xml에 이 앱의 글자·문단 모양을 덧붙인다. base: 골격 또는 업로드 양식의 header.xml.
  * 새 id는 기존 id 최댓값 다음부터 매겨 양식의 id와 겹치지 않게 한다 (골격은 id가 이어져 있어 결과가 이전과 같다).
  * withNote: 양식에 각주 스타일이 없을 때 각주용 글자·문단 모양도 덧붙인다.
  */
-function buildHeader(base = HEADER_XML, withNote = false, withGap = false): { xml: string; char: Record<CharKey, number>; para: Record<ParaKey, number>; note?: NoteRef; gap?: number } {
+function buildHeader(base = HEADER_XML, withNote = false, withGap = false, thesisExtras = true): { xml: string; char: Record<CharKey, number>; para: Record<ParaKey, number>; note?: NoteRef; gap?: number } {
   let xml = base;
   const charBase = xml.match(/<hh:charPr id="0"[\s\S]*?<\/hh:charPr>/)![0];
   const paraBase = xml.match(/<hh:paraPr id="0"[\s\S]*?<\/hh:paraPr>/)![0];
@@ -133,7 +138,9 @@ function buildHeader(base = HEADER_XML, withNote = false, withGap = false): { xm
       .replace(/<hc:prev value="-?\d+"/g, `<hc:prev value="${s.prev ?? 0}"`)
       .replace(/<hc:next value="-?\d+"/g, `<hc:next value="${s.next ?? 0}"`)
       .replace(/<hh:lineSpacing type="PERCENT" value="\d+"/g, `<hh:lineSpacing type="PERCENT" value="${s.line ?? 160}"`);
-  const paraXml = (Object.keys(PARAS) as ParaKey[]).map((k, i) => {
+  // 서식 7 초록 간격 모양은 학위논문에만 덧붙인다 (학술지 원고 출력은 이전과 같게)
+  const paraKeys = (Object.keys(PARAS) as ParaKey[]).filter((k) => thesisExtras || (k !== 'absTitle' && k !== 'absAffil'));
+  const paraXml = paraKeys.map((k, i) => {
     const id = paraStart + i;
     para[k] = id;
     return paraOf(id, PARAS[k]);
@@ -409,8 +416,9 @@ export const sectionsOf = (text: string) =>
 export function thesisParagraphs(d: ThesisDoc, bins: Map<HwpxFigure, string> = new Map(), layout: FrontLayout = BUILTIN_LAYOUT): Para[] {
   const ps: Para[] = front(d, layout);
   if (d.abstractKo?.trim()) {
-    ps.push({ text: '국 문 초 록', char: 'chapter', para: 'chapter', pageBreak: true });
-    ps.push({ text: d.titleKo, char: 'section', para: 'center' }, { text: '', char: 'body', para: 'center' });
+    // 서식 7: 초록 제목은 '초 록', 아래 2 cm 뒤 논문 제목, 제목 아래 1.5 cm
+    ps.push({ text: '초       록', char: 'chapter', para: 'chapter', pageBreak: true });
+    ps.push({ text: d.titleKo, char: 'section', para: 'absTitle' });
     ps.push(...bodyParas(d.abstractKo));
     if (d.keywordsKo?.length) ps.push({ text: '', char: 'body', para: 'left' }, { text: `주제어: ${d.keywordsKo.join(', ')}`, char: 'bold', para: 'left' });
   }
@@ -434,12 +442,12 @@ export function thesisParagraphs(d: ThesisDoc, bins: Map<HwpxFigure, string> = n
   // ABSTRACT (서식 7)
   if (d.abstractEn?.trim()) {
     ps.push({ text: 'ABSTRACT', char: 'chapter', para: 'chapter', pageBreak: true });
-    ps.push({ text: d.titleEn || d.titleKo, char: 'section', para: 'center' }, { text: '', char: 'body', para: 'center' });
+    // 서식 7: ABSTRACT 아래 2 cm → 영문 제목 → 1.5 cm → 성명·소속 → 1 cm → 본문
+    ps.push({ text: d.titleEn || d.titleKo, char: 'section', para: 'absTitle' });
     ps.push({ text: d.studentEn || d.student, char: 'body', para: 'right' });
     ps.push({ text: `Department of ${d.departmentEn || d.department}`, char: 'body', para: 'right' });
     ps.push({ text: 'Graduate School', char: 'body', para: 'right' });
-    ps.push({ text: 'Hankuk University of Foreign Studies', char: 'body', para: 'right' });
-    ps.push({ text: '', char: 'body', para: 'left' });
+    ps.push({ text: 'Hankuk University of Foreign Studies', char: 'body', para: 'absAffil' });
     ps.push(...bodyParas(d.abstractEn));
     if (d.keywordsEn?.trim()) ps.push({ text: '', char: 'body', para: 'left' }, { text: `Keywords: ${d.keywordsEn}`, char: 'bold', para: 'left' });
   }
@@ -763,7 +771,7 @@ export function zipStore(files: { name: string; data: Uint8Array }[], date = new
 export function thesisXml(d: ThesisDoc, tpl?: HwpxTemplate) {
   const footnoteStyle = tpl?.header ? tpl.roles?.footnote : undefined;
   const journal = d.docType === '학술지논문';
-  const built = buildHeader(tpl?.header ?? HEADER_XML, !!tpl?.header && !footnoteStyle, !!tpl?.header && !journal);
+  const built = buildHeader(tpl?.header ?? HEADER_XML, !!tpl?.header && !footnoteStyle, !!tpl?.header && !journal, !journal);
   const { char, para, note, gap } = built;
   let header = built.xml;
   const noteRef: NoteRef = footnoteStyle ?? note ?? NOTE_STYLE;

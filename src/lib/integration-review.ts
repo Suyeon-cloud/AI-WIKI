@@ -11,10 +11,11 @@ import { usageCost, type ModelPrice } from './ai-cost';
 
 /* ───────── 작성 현황 ───────── */
 
-export type ChapterState = '미작성' | '작성 중' | '작성됨';
+/** 완료는 연구자가 직접 표시한 장만 (글자 수로 판정하지 않음) */
+export type ChapterState = '미작성' | '작성 중' | '완료';
 export interface ChapterStatusRow { id: string; title: string; chars: number; charsNoSpace: number; sections: number; citations: number; state: ChapterState }
 const CITE = /\([^()]*?(?:19|20)\d{2}[a-z]?[^()]*\)/g;
-export function chapterStatus(chapters: ThesisChapter[], target = 6000): ChapterStatusRow[] {
+export function chapterStatus(chapters: ThesisChapter[]): ChapterStatusRow[] {
   return chapters.map((c) => {
     const text = c.text ?? '';
     const charsNoSpace = text.replace(/\s/g, '').length;
@@ -25,7 +26,7 @@ export function chapterStatus(chapters: ThesisChapter[], target = 6000): Chapter
       charsNoSpace,
       sections: (text.match(/^##\s+/gm) ?? []).length,
       citations: (text.match(CITE) ?? []).length,
-      state: charsNoSpace < 50 ? '미작성' : text.length < target * 0.5 ? '작성 중' : '작성됨',
+      state: c.done ? '완료' : charsNoSpace < 50 ? '미작성' : '작성 중',
     };
   });
 }
@@ -123,9 +124,11 @@ export const REVIEW_PROMPT_VERSION = 1;
  */
 export function reviewChunks(chapters: ThesisChapter[], frame: string, model: string, citeKeys: string[]): { chunks: ReviewChunk[]; skipped: string[] } {
   const rows = chapterStatus(chapters);
-  const written = chapters.filter((_, i) => rows[i].state !== '미작성');
-  const skipped = chapters.filter((_, i) => rows[i].state === '미작성').map((c) => c.title);
-  const outline = chapters.map((c, i) => `${c.title}${rows[i].state === '미작성' ? ' (미작성)' : ''}`).join(' / ');
+  // 미작성 판단은 본문 유무로 (완료 표시와 무관하게 빈 장은 검토하지 않음)
+  const empty = (i: number) => rows[i].charsNoSpace < 50;
+  const written = chapters.filter((_, i) => !empty(i));
+  const skipped = chapters.filter((_, i) => empty(i)).map((c) => c.title);
+  const outline = chapters.map((c, i) => `${c.title}${empty(i) ? ' (미작성)' : ''}`).join(' / ');
   const chunks: ReviewChunk[] = [];
   written.forEach((c, wi) => {
     const prev = written[wi - 1];

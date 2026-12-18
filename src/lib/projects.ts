@@ -123,7 +123,7 @@ export function normalizeAiOutput(x: unknown): AiOutput | null {
 
 function normalizeChapter(x: unknown): ThesisChapter | null {
   if (!isObj(x) || !nonEmpty(x.title)) return null;
-  return { id: nonEmpty(x.id) ?? uid(), title: x.title as string, sections: strArr(x.sections), text: str(x.text) ?? '', ...(Array.isArray(x.citedIds) ? { citedIds: strArr(x.citedIds) } : {}) };
+  return { id: nonEmpty(x.id) ?? uid(), title: x.title as string, sections: strArr(x.sections), text: str(x.text) ?? '', ...(Array.isArray(x.citedIds) ? { citedIds: strArr(x.citedIds) } : {}), ...(x.done === true ? { done: true } : {}) };
 }
 
 export function emptyThesis(p: Project): ThesisDraft {
@@ -169,6 +169,7 @@ export function normalizeThesis(x: unknown): ThesisDraft | null {
       ? { synthesisLink: { id: x.synthesisLink.id, ...(typeof x.synthesisLink.ackKey === 'string' ? { ackKey: x.synthesisLink.ackKey.slice(0, 80) } : {}) } }
       : {}),
     ...normWritingSafety(x),
+    ...normPageGoal(x.pageGoal),
   };
 }
 
@@ -241,3 +242,12 @@ export const folderName = (p: Pick<Project, 'name'>) =>
 
 /** 프로젝트 하위 폴더 구성 — Obsidian과 Google Drive에 같은 이름으로 만든다 */
 export const PROJECT_SUBFOLDERS = { materials: '자료', ai: 'AI 생성' } as const;
+
+/** 분량 목표 (1~2000쪽 정수만) */
+function normPageGoal(x: unknown): Pick<ThesisDraft, 'pageGoal'> {
+  if (!isObj(x)) return {};
+  const n = (v: unknown) => (typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= 2000 ? v : undefined);
+  const min = n(x.min);
+  const max = n(x.max);
+  return min || max ? { pageGoal: { ...(min ? { min } : {}), ...(max ? { max } : {}) } } : {};
+}

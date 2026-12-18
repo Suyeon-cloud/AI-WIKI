@@ -139,7 +139,7 @@ export function IntegrationReviewCard({ project, t, title, basis, set, canAi, to
           {status.map((r) => (
             <tr key={r.id}>
               <td>{r.title}</td>
-              <td><span className={r.state === '작성됨' ? 'ok-tag' : r.state === '작성 중' ? 'chip' : 'warn-tag'}>{r.state}</span></td>
+              <td><span className={r.state === '완료' ? 'ok-tag' : r.state === '작성 중' ? 'chip' : 'warn-tag'}>{r.state}</span></td>
               <td>{r.charsNoSpace.toLocaleString()}</td>
               <td>{r.sections}</td>
               <td>{r.citations}</td>

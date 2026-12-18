@@ -19,6 +19,8 @@ import { ABSTRACT_SCHEMA, CHAPTER_SCHEMA, OUTLINE_SCHEMA, thesisContext } from '
 import { abstractHash, approveChapterDraft, chapterHash, dropDraft, putDraft, restoreVersion, versionsOf } from '../lib/integration-review';
 import { DraftCompareModal, VersionsModal } from '../components/DraftCompare';
 import { IntegrationReviewCard } from '../components/IntegrationReviewCard';
+import { PageEstimateCard, figureLike } from '../components/PageEstimateCard';
+import { estimatePages } from '../lib/page-estimate';
 import { saveOutputToDrive } from '../lib/sync';
 import { Card, Empty, NeedProject, PageHeader, StatusBadge } from '../components/ui';
 import { OutputList } from '../components/Outputs';
@@ -576,6 +578,7 @@ ${others ? `[이미 쓴 다른 장 (앞부분)]\n${others}\n` : ''}
           </Card>
           </div>
           <div className="writing-main">
+          <PageEstimateCard project={project} t={t} references={refs.length} set={set} setChapter={setChapter} />
           <IntegrationReviewCard project={project} t={t} title={title} basis={basis} set={set} canAi={needAi} toast={toast} />
           <Card title="국문초록 · ABSTRACT" extra={<button className="btn btn-sm btn-ai" onClick={makeAbstract} disabled={!!busy}>{busy === 'abstract' ? '작성 중…' : t.abstractKo.trim() || t.abstractEn.trim() ? 'AI 초록 수정안 만들기' : 'AI로 초록 쓰기'}</button>}>
             {pendingList('abstract').map((d) => (
@@ -673,7 +676,7 @@ ${others ? `[이미 쓴 다른 장 (앞부분)]\n${others}\n` : ''}
         <div className="writing-main">
           <Card
             title={chapter ? chapter.title : '본문'}
-            extra={<span className="muted small">전체 {totalChars.toLocaleString()}자</span>}
+            extra={<span className="muted small">{chapter && !isJournal ? `이 장 예상 ${estimatePages({ chapters: [chapter], abstractKo: '', abstractEn: '' }, { figures: figureLike(t) }).body}쪽 · ` : ''}전체 {totalChars.toLocaleString()}자{!isJournal ? ` · 논문 예상 ${estimatePages(t, { references: refs.length, figures: figureLike(t) }).total}쪽 (한글에서 확인)` : ''}</span>}
           >
             {t.chapters.length > 0 && (
               <div className="chapter-tabs">
@@ -697,6 +700,9 @@ ${others ? `[이미 쓴 다른 장 (앞부분)]\n${others}\n` : ''}
                   </button>
                   <button className="btn" onClick={writeAll} disabled={!!busy}>빈 장 모두 쓰기</button>
                   {busy && <button className="btn btn-sm" onClick={() => ctrl.current?.abort()}>취소</button>}
+                  <label className="small" title="글자 수와 관계없이 연구자가 직접 표시">
+                    <input type="checkbox" checked={!!chapter.done} onChange={(e) => setChapter(chapter.id, { done: e.target.checked || undefined })} /> 작성 완료
+                  </label>
                   <button className="btn btn-sm" onClick={() => setVersionsFor(chapter.id)}>이전 버전 ({versionsOf(t.history, chapter.id).length})</button>
                   <span className="spacer" />
                   <label className="small">
