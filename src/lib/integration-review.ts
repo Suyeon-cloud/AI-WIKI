@@ -35,6 +35,8 @@ export function chapterStatus(chapters: ThesisChapter[]): ChapterStatusRow[] {
 
 export const HISTORY_PER_CHAPTER = 5;
 export const HISTORY_MAX = 60;
+/** 보관 버전 본문 합계 상한 (글자). 원고 데이터는 저장할 때마다 통째로 올라가므로 오래된 버전부터 덜어 낸다 */
+export const HISTORY_CHARS = 200_000;
 /** 본문을 바꾸기 직전 상태를 보관 (장마다 최근 5개, 전체 60개). 내용이 같으면 다시 넣지 않음 */
 export function pushHistory(history: ChapterVersion[] | undefined, c: ThesisChapter, reason: string, now = new Date(), id = `v${now.getTime().toString(36)}${Math.random().toString(36).slice(2, 6)}`): ChapterVersion[] {
   const list = history ?? [];
@@ -43,7 +45,10 @@ export function pushHistory(history: ChapterVersion[] | undefined, c: ThesisChap
   if (mine[0]?.text === c.text) return list;
   const entry: ChapterVersion = { id, chapterId: c.id, title: c.title, text: c.text, ...(c.citedIds ? { citedIds: c.citedIds } : {}), at: now.toISOString(), reason };
   const keepMine = new Set(mine.slice(0, HISTORY_PER_CHAPTER - 1).map((v) => v.id));
-  return [entry, ...list.filter((v) => v.chapterId !== c.id || keepMine.has(v.id))].slice(0, HISTORY_MAX);
+  const kept = [entry, ...list.filter((v) => v.chapterId !== c.id || keepMine.has(v.id))].slice(0, HISTORY_MAX);
+  let total = kept.reduce((a, v) => a + v.text.length, 0);
+  while (kept.length > 1 && total > HISTORY_CHARS) total -= kept.pop()!.text.length;
+  return kept;
 }
 export const versionsOf = (history: ChapterVersion[] | undefined, chapterId: string) => (history ?? []).filter((v) => v.chapterId === chapterId);
 
@@ -57,10 +62,16 @@ export function putDraft(drafts: PendingDraft[] | undefined, d: PendingDraft): P
 }
 export const dropDraft = (drafts: PendingDraft[] | undefined, id: string) => (drafts ?? []).filter((x) => x.id !== id);
 
-/** 수정안 승인: 지금 본문을 버전으로 보관하고 수정안으로 바꾼다 (장이 없어졌으면 아무것도 바꾸지 않음) */
+/** 수정안을 만든 뒤 원고가 바뀌었는지 (바뀌었으면 승인하지 않음 — 최신 원고를 덮어쓰지 않게) */
+export function draftIsStale(t: Pick<ThesisDraft, 'chapters' | 'abstractKo' | 'abstractEn' | 'keywordsEn'>, d: PendingDraft): boolean {
+  if (d.kind === 'abstract') return abstractHash(t) !== d.baseHash;
+  const c = t.chapters.find((x) => x.id === d.chapterId);
+  return !c || chapterHash(c.text) !== d.baseHash;
+}
+/** 수정안 승인: 지금 본문을 버전으로 보관하고 수정안으로 바꾼다 (장이 없어졌거나 그 뒤 원고가 바뀌었으면 아무것도 바꾸지 않음) */
 export function approveChapterDraft(t: ThesisDraft, d: PendingDraft, now = new Date()): Pick<ThesisDraft, 'chapters' | 'history' | 'drafts'> | null {
   const c = t.chapters.find((x) => x.id === d.chapterId);
-  if (!c || d.kind !== 'chapter' || d.text === undefined) return null;
+  if (!c || d.kind !== 'chapter' || d.text === undefined || draftIsStale(t, d)) return null;
   return {
     history: pushHistory(t.history, c, 'AI 재작성 승인 전', now),
     chapters: t.chapters.map((x) => (x.id === c.id ? { ...x, text: d.text!, ...(d.citedIds ? { citedIds: d.citedIds } : {}) } : x)),

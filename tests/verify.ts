@@ -23,7 +23,7 @@ import { EXTRA_PAGES, LEGACY_PAGES, NAV, navKeyOf, pageOfHash } from '../src/lib
 import { DRIVE_BLOCKED_TEXT, NO_PDF, ZOOM_STEPS, canvasRatio, clampPage, driveViewUrl, findInPages, fitWidthScale, nextZoom, pdfViewPlan, renderWindow, spanHits } from '../src/lib/pdf-view';
 import { driveMatchTargets, linkedDriveFileIds, matchDrivePdfs, normTitle, planDriveLinks, titleSimilarity as driveTitleSimilarity } from '../src/lib/drive-match';
 import { cleanOcrText, composeOcrPages, defaultLangs, formatRanges, langKey, ocrFullTextInfo, ocrInfo, ocrNotice, ocrScale, parsePages, planOcrRun } from '../src/lib/ocr';
-import { addsFacts, applyIssues, approveChapterDraft, chapterStatus, estimateReview, issueRows, pushHistory, putDraft, restoreVersion, reviewChunks, splitChapter, summaryKey, versionsOf, HISTORY_PER_CHAPTER } from '../src/lib/integration-review';
+import { HISTORY_CHARS, draftIsStale, chapterHash as chHash, addsFacts, applyIssues, approveChapterDraft, chapterStatus, estimateReview, issueRows, pushHistory, putDraft, restoreVersion, reviewChunks, splitChapter, summaryKey, versionsOf, HISTORY_PER_CHAPTER } from '../src/lib/integration-review';
 import { DEGREE_MIN, bodyGrid, chapterLines, estimatePages, pageStatus } from '../src/lib/page-estimate';
 import { REF_GROUP_ORDER, groupReferences, planReferences } from '../src/lib/reference-list';
 import { checkView, viewBlockReason, viewHash, viewState } from '../src/lib/base-view';
@@ -32,7 +32,7 @@ import type { TriageAi } from '../src/types';
 import { addedSincePicks, picksPatch, restorePicks } from '../src/lib/analysis-picks';
 import { materialDoi, normPdfSource, planPdfFetch, withPdfSource } from '../src/lib/pdf-source';
 import { checkOaPdfs, manualLinks, pdfDois, requestOaPdf, verifyPdfIdentity, type OaResponse } from '../src/lib/oa-pdf';
-import { acquireState, acquireSummary, driveUploader, filterAcquire, planAcquire, runAcquire, type AcquireDeps, isManualFulltext, pdfDriveState, needsDrive, manualDriveUpload, MANUAL_NO_LOCAL, MANUAL_LOOKUP_ERROR } from '../src/lib/pdf-acquire';
+import { acquireState, acquireSummary, driveUploader, filterAcquire, planAcquire, runAcquire, type AcquireDeps, isManualFulltext, pdfDriveState, needsDrive, manualDriveUpload, MANUAL_NO_LOCAL, MANUAL_LOOKUP_ERROR, DRIVE_LINKED_SKIP } from '../src/lib/pdf-acquire';
 import { canLink, matchPdfFiles, reattachAndUpload, reattachTargets, type PickedPdf } from '../src/lib/pdf-reattach';
 import { PERSIST_DENIED, ensurePersistentStorage } from '../src/lib/storage-persist';
 import { matchCandidates, requestOaSearch, titleSimilarity, type SearchResponse } from '../src/lib/oa-search';
@@ -2997,6 +2997,7 @@ async function reattachPdfTests() {
   ocrTests();
   integrationTests();
   formatAndPagesTests();
+  await finalCheckTests();
   console.log(`\n${failed ? '실패' : '모두 통과'}: ${passed}건 통과, ${failed}건 실패`);
   process.exit(failed ? 1 : 0);
 })().catch((e) => {
@@ -3389,7 +3390,7 @@ function integrationTests() {
   eq(st.map((r) => r.state), ['작성 중', '미작성', '작성 중'], '장별 작성 현황 (미작성 구분)');
   ok(st[0].citations === 1 && st[0].sections === 1 && st[0].charsNoSpace > 0, '글자 수·절·인용 표기 수');
   // 수정안: 승인 전 본문 그대로
-  const d = { id: 'd1', kind: 'chapter' as const, chapterId: 'c1', text: '## 1. 목적\n새 서론.', baseHash: 'h', model: 'm', at: now.toISOString() };
+  const d = { id: 'd1', kind: 'chapter' as const, chapterId: 'c1', text: '## 1. 목적\n새 서론.', baseHash: chHash(base.chapters[0].text), model: 'm', at: now.toISOString() };
   const withDraft = { ...base, drafts: putDraft(base.drafts, d) };
   ok(withDraft.chapters[0].text === base.chapters[0].text && withDraft.drafts!.length === 1, '수정안 보관만으로는 본문 변경 없음');
   eq(putDraft(withDraft.drafts, { ...d, id: 'd2' }).map((x) => x.id), ['d2'], '같은 장의 이전 수정안은 대체');
@@ -3489,4 +3490,40 @@ function formatAndPagesTests() {
   ok(normalizeThesis({ projectId: 'P', chapters: [] })!.pageGoal === undefined, '기존 원고는 목표 없음 그대로');
   const card = read('src/components/PageEstimateCard.tsx');
   ok(card.includes('예상') && card.includes('실제 쪽수는 HWPX를 한글에서 열어 확인') && card.includes('연구자가 직접 표시'), '화면: 예상 쪽수 명시 · 한글 확인 안내 · 직접 완료 표시');
+}
+
+
+/** 17-38. 최종 통합 점검 보완: Drive 매칭·업로드 중복 방지 · 오래된 수정안 승인 차단 · 버전 용량 상한 · 개인정보처리방침 */
+async function finalCheckTests() {
+  section('17-38. 최종 점검: 매칭 파일 중복 업로드 방지 · 오래된 수정안 · 버전 용량 · 방침 반영');
+  const read = (f: string) => readFileSync(join(process.cwd(), f), 'utf8');
+  const ft = { hash: 'h', fileName: 'a.pdf', pages: 3, chars: 10, sections: 1, savedAt: '2026-11-01T00:00:00.000Z', cloud: true, origin: 'manual' as const };
+  const mk = (extra: Record<string, unknown>) => normalizeMaterial({ id: 'M', title: 't', sourceType: 'PDF', createdAt: '2026-11-01T00:00:00.000Z', fulltext: ft, ...extra })!;
+  const linked = mk({ drivePdf: { fileId: 'DriveFile_LINK1', name: 'a.pdf', match: 'exact', linkedAt: '2026-11-01T00:00:00.000Z' } });
+  let calls = 0;
+  const drive = async () => { calls++; return 'DriveFile_NEW01'; };
+  const r = await manualDriveUpload(linked, new Blob(['x']), { sha256: async () => 'a'.repeat(64), drive });
+  ok(!r.uploaded && calls === 0 && !r.fulltext.drive?.fileId && r.skipped === DRIVE_LINKED_SKIP, '매칭 연결 파일이 있으면 업로드하지 않고 완료 처리도 하지 않음');
+  const r2 = await manualDriveUpload(linked, new Blob(['x']), { sha256: async () => 'a'.repeat(64), drive, confirmed: true });
+  ok(!r2.uploaded && calls === 0, '직접 확인한 다시 연결에서도 매칭 파일과 중복 업로드하지 않음');
+  const plain = await manualDriveUpload(mk({}), new Blob(['x']), { sha256: async () => 'a'.repeat(64), drive });
+  ok(plain.uploaded && calls === 1 && plain.fulltext.drive?.fileId === 'DriveFile_NEW01', '매칭 연결이 없으면 기존처럼 업로드');
+  ok(planAcquire([linked, mk({ id: 'N' })], { driveOn: true }).driveRetry.every((id) => id !== 'M'), 'Drive 업로드 재시도 목록에서 매칭 연결 자료 제외');
+  ok(read('src/components/OcrPanel.tsx').includes('fromDrive.current ? driveLinkId : undefined'), 'OCR: Drive 매칭 파일로 만든 원문만 그 파일을 원본 기록으로');
+  // 오래된 수정안
+  const th = normalizeThesis({ projectId: 'P', chapters: [{ id: 'c', title: 'Ⅰ', text: '원래 본문' }], abstractKo: '초록' })!;
+  const d = { id: 'd', kind: 'chapter' as const, chapterId: 'c', text: '수정안', baseHash: chHash('원래 본문'), model: 'm', at: '' };
+  ok(!draftIsStale(th, d) && approveChapterDraft(th, d) !== null, '원고가 그대로면 승인 가능');
+  const edited = { ...th, chapters: [{ ...th.chapters[0], text: '원래 본문 + 연구자가 고친 문장' }] };
+  ok(draftIsStale(edited, d) && approveChapterDraft(edited, d) === null, '수정안 뒤 원고가 바뀌면 승인 불가 (최신 원고 덮어쓰기 방지)');
+  ok(draftIsStale({ ...th, abstractKo: '바뀐 초록' }, { ...d, kind: 'abstract', baseHash: 'old' }), '초록 수정안도 같은 기준');
+  ok(/disabled=\{missing \|\| stale\}/.test(read('src/components/DraftCompare.tsx')) && read('src/pages/Writing.tsx').includes('if (draftIsStale(t, compareDraft)) return'), '비교 창 승인 버튼 비활성 · 승인 직전 다시 확인');
+  // 버전 용량
+  let h = undefined as ReturnType<typeof pushHistory> | undefined;
+  for (let i = 0; i < 12; i++) h = pushHistory(h, { id: `c${i}`, title: 'x', sections: [], text: `${i}`.padEnd(30_000, '가') }, 'r', new Date(), `v${i}`);
+  ok(h!.reduce((a, v) => a + v.text.length, 0) <= HISTORY_CHARS && h![0].id === 'v11', `보관 버전 합계 ${HISTORY_CHARS.toLocaleString()}자 이하 (오래된 것부터 덜어 냄)`);
+  const one = pushHistory([], { id: 'big', title: 'x', sections: [], text: '가'.repeat(HISTORY_CHARS + 10) }, 'r');
+  ok(one.length === 1, '가장 최근 버전 하나는 크기와 관계없이 보관');
+  const pv = read('src/pages/Privacy.tsx');
+  ok(pv.includes('고른 폴더의 PDF 목록(이름·크기·수정일)') && pv.includes('ID·이름만 자료 정보에 저장'), '개인정보처리방침: Drive PDF 매칭 반영');
 }

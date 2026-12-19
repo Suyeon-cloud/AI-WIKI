@@ -23,7 +23,7 @@ export function Privacy() {
             <tr><td>논문 원문 텍스트와 PDF 원본</td><td>연구자가 PDF를 등록할 때</td><td>원문 기반 분석, 원본 보관</td></tr>
             <tr><td>OCR 결과 텍스트 (쪽별 인식 결과와 연구자 수정본)</td><td>연구자가 OCR을 실행·수정할 때</td><td>스캔·글자 깨짐 PDF의 원문 만들기. 승인한 결과만 원문으로 저장</td></tr>
             <tr><td>Claude API 키, KCI 인증키 (연구자 본인 키)</td><td>연구자가 입력할 때</td><td>본인 키로 AI 분석·집필, KCI 논문 검색 요청</td></tr>
-            <tr><td>Google Drive 접근 토큰</td><td>Drive를 연결할 때</td><td>본인 Drive에 자료·결과물 저장, 선택한 파일 가져오기</td></tr>
+            <tr><td>Google Drive 접근 토큰</td><td>Drive를 연결할 때</td><td>본인 Drive에 자료·결과물 저장, 선택한 파일 가져오기, 연구자가 고른 폴더의 PDF 열람·제목 매칭</td></tr>
           </tbody>
         </table>
         <p className="muted small">주민등록번호 등 고유식별정보와 결제 정보는 받지 않습니다. 광고·방문 분석 도구는 쓰지 않습니다.</p>
@@ -32,7 +32,7 @@ export function Privacy() {
       <Card title="2. 저장 위치">
         <ul className="privacy-list">
           <li><b>Supabase (계정 저장소):</b> 로그인 계정 정보와 연구자료·프로젝트·집필 데이터, 논문 원문 텍스트·종합 분석 결과(비공개 Storage)를 계정별로 저장합니다. 데이터베이스 접근 규칙(RLS)은 로그인한 본인 행·본인 폴더만 읽고 쓰도록 설정되어 있습니다.</li>
-          <li><b>Google Drive (연구자 본인 Drive):</b> 연결한 경우에만 본인 Drive의 ‘AI WIKI’ 폴더에 자료 노트·PDF 원본·AI 생성 결과물(HWPX 등)을 저장합니다. 공개 공유 설정은 하지 않습니다.</li>
+          <li><b>Google Drive (연구자 본인 Drive):</b> 연결한 경우에만 본인 Drive의 ‘AI WIKI’ 폴더에 자료 노트·PDF 원본·AI 생성 결과물(HWPX 등)을 저장합니다. 공개 공유 설정은 하지 않습니다. PDF 매칭을 승인하면 해당 Drive 파일의 ID·이름만 자료 정보에 저장하며(열람용), 파일 자체는 옮기거나 복사하지 않습니다.</li>
           <li>
             <b>브라우저 저장소 (이 기기):</b>
             <ul>
@@ -54,7 +54,7 @@ export function Privacy() {
           <tbody>
             <tr><td>Google (로그인)</td><td>Google 계정 로그인 요청</td><td>로그인할 때</td></tr>
             <tr><td>Supabase</td><td>계정 정보, 연구자료·원문·집필 데이터</td><td>로그인 후 저장·불러오기 때</td></tr>
-            <tr><td>Google Drive API</td><td>저장할 파일, 가져올 파일 선택 정보 · 권한: 앱이 만든 파일 관리(drive.file), 파일 읽기(drive.readonly)</td><td>Drive를 연결해 저장하거나 가져올 때</td></tr>
+            <tr><td>Google Drive API</td><td>저장할 파일, 가져올 파일 선택 정보, PDF 매칭 시 연구자가 고른 폴더의 PDF 목록(이름·크기·수정일) 요청, 원문 보기 때 해당 PDF 내용 요청 · 권한: 앱이 만든 파일 관리(drive.file), 파일 읽기(drive.readonly)</td><td>Drive를 연결해 저장·가져오기·PDF 매칭·원문 보기를 할 때</td></tr>
             <tr><td>Anthropic (Claude API)</td><td>연구자 본인 API 키, 분석·집필 요청 내용 (주제·키워드·연구자 관점, 자료의 서지·초록·원문 발췌, 원고 일부) — 앱 서버(Vercel)를 거쳐 전달</td><td>AI 분석·분류·집필을 실행할 때</td></tr>
             <tr><td>KCI Open API</td><td>연구자 본인 KCI 인증키, 검색어 — 앱 서버를 거쳐 전달</td><td>KCI 논문을 검색할 때</td></tr>
             <tr><td>OpenAlex</td><td>논문의 DOI 또는 제목·발행연도 (연구자 계정 정보는 보내지 않음) — 앱 서버에서 조회</td><td>공개 PDF 원문을 찾을 때</td></tr>

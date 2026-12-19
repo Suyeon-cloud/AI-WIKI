@@ -16,7 +16,7 @@ import { checkCitations, type CiteReport } from '../lib/cite-check';
 import { checkFootnotes } from '../lib/footnotes';
 import { downloadFile, formatDate, safeFileName, uid } from '../lib/utils';
 import { ABSTRACT_SCHEMA, CHAPTER_SCHEMA, OUTLINE_SCHEMA, thesisContext } from '../lib/prompts';
-import { abstractHash, approveChapterDraft, chapterHash, dropDraft, putDraft, restoreVersion, versionsOf } from '../lib/integration-review';
+import { abstractHash, approveChapterDraft, chapterHash, draftIsStale, dropDraft, putDraft, restoreVersion, versionsOf } from '../lib/integration-review';
 import { DraftCompareModal, VersionsModal } from '../components/DraftCompare';
 import { IntegrationReviewCard } from '../components/IntegrationReviewCard';
 import { PageEstimateCard, figureLike } from '../components/PageEstimateCard';
@@ -465,6 +465,7 @@ ${others ? `[이미 쓴 다른 장 (앞부분)]\n${others}\n` : ''}
           onClose={() => setCompareId(null)}
           onDiscard={() => { set({ drafts: dropDraft(t.drafts, compareDraft.id) }); setCompareId(null); toast('수정안을 버렸습니다. 원고는 그대로입니다.', 'info'); }}
           onApprove={() => {
+            if (draftIsStale(t, compareDraft)) return toast('수정안을 만든 뒤 원고가 바뀌어 반영하지 않았습니다.', 'error');
             if (compareDraft.kind === 'chapter') {
               const patch = approveChapterDraft(t, compareDraft);
               if (!patch) return toast('반영할 장이 없습니다.', 'error');

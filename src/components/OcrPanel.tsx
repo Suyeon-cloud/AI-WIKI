@@ -23,6 +23,8 @@ type Progress = { done: number; total: number; page?: number; status: string };
 export function OcrPanel({ m, load, driveLinkId, keepPdf, onClose }: { m: Material; load: PdfLoader; driveLinkId?: string; /** 방금 고른 파일이면 승인 시 원본으로 이 기기에 보관 */ keepPdf?: boolean; onClose: () => void }) {
   const { dispatch, toast } = useStore();
   const blob = useRef<Blob | null>(null);
+  // Drive 매칭 파일로 만든 원문만 그 파일을 원본 기록으로 (이 기기 PDF로 만들었으면 Drive 기록을 붙이지 않음)
+  const fromDrive = useRef(false);
   const [sha, setSha] = useState<string | null>(null);
   const [total, setTotal] = useState(0);
   const [langs, setLangs] = useState<OcrLang[]>(() => defaultLangs(m));
@@ -45,6 +47,7 @@ export function OcrPanel({ m, load, driveLinkId, keepPdf, onClose }: { m: Materi
   const loadAndKeep = useCallback<PdfLoader>(async (signal) => {
     const r = await load(signal);
     blob.current = r.blob;
+    fromDrive.current = r.source === 'Google Drive';
     const [s, opened] = await Promise.all([sha256(r.blob), openPdf(r.blob)]);
     setTotal(opened.doc.numPages);
     await opened.destroy();
@@ -153,7 +156,7 @@ export function OcrPanel({ m, load, driveLinkId, keepPdf, onClose }: { m: Materi
         const kept = await savePdfChecked(userId, m.id, blob.current);
         if (!kept.ok) toast(`원본 PDF를 이 브라우저에 보관하지 못했습니다 (${kept.reason}). OCR 원문 저장은 계속합니다.`, 'error');
       }
-      dispatch({ type: 'update', id: m.id, patch: { fulltext: ocrFullTextInfo(fullTextMeta(doc, r.cloud), keepPdf ? undefined : prev, sha, info, driveLinkId) } });
+      dispatch({ type: 'update', id: m.id, patch: { fulltext: ocrFullTextInfo(fullTextMeta(doc, r.cloud), keepPdf ? undefined : prev, sha, info, fromDrive.current ? driveLinkId : undefined) } });
       toast(`OCR 원문을 저장했습니다: ${doc.sections.length}개 절.${r.cloud ? '' : ` ${r.cloudError}`}`, r.cloud ? 'success' : 'info');
       onClose();
     } catch (e) {

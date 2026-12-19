@@ -48,6 +48,7 @@ export const MANUAL_LOOKUP_ERROR = '이 기기의 원본 PDF를 읽지 못했습
  * - 같은 자료 ID·같은 해시 파일이 Drive에 있으면 그 파일을 쓰고, 없으면 새 파일로만 올린다 (덮어쓰기 없음)
  * 돌려주는 값: fulltext에 덧붙일 기록 (출처·해시·Drive). 업로드 여부는 uploaded
  */
+export const DRIVE_LINKED_SKIP = 'Drive PDF 매칭으로 연결된 파일이 이미 있어 올리지 않았습니다 (같은 원본인지 확인 전이라 중복 업로드·완료 처리를 하지 않음). 필요하면 원문 패널에서 매칭 연결을 해제한 뒤 다시 시도하세요.';
 export async function manualDriveUpload(
   m: Material,
   pdf: Blob | undefined,
@@ -63,6 +64,8 @@ export async function manualDriveUpload(
   // 연구자가 쪽수 등을 확인하고 직접 연결한 파일(confirmed)은 이름이 달라도 됨 — 해시 기록이 있으면 위에서 이미 확인
   if (!o.confirmed && !ft.pdfSha256 && name && ft.fileName && name !== ft.fileName) return keep('이 기기에 보관한 PDF의 파일 이름이 등록된 원문과 달라 올리지 않았습니다. 원문을 다시 등록하세요.');
   const base = { ...ft, origin: 'manual' as const, pdfSha256: sha };
+  // Drive PDF 매칭으로 이미 연결된 파일이 있으면 같은 원본인지 확인되지 않았으므로 올리지도, 업로드 완료로 처리하지도 않는다 (중복 방지)
+  if (m.drivePdf?.fileId) return { fulltext: { ...base, drive: { ...ft.drive, message: DRIVE_LINKED_SKIP } }, uploaded: false, skipped: DRIVE_LINKED_SKIP };
   if (!o.drive) return { fulltext: { ...base, drive: { ...ft.drive, message: 'Google Drive 미연결 — 연결 후 \'Drive 업로드만 다시\'로 올릴 수 있습니다.' } }, uploaded: false, skipped: 'Drive 미연결' };
   try {
     const fileId = await o.drive(m, pdf, sha);
@@ -76,7 +79,7 @@ export async function manualDriveUpload(
 export function planAcquire(ms: Material[], o: { driveOn: boolean; retryChecked?: boolean }): AcquirePlan {
   const base = planPdfFetch(ms, { retryChecked: o.retryChecked });
   // 공개 원문으로 확보한 자료 + 직접 등록한 원문 (원문이 있고 Drive 기록이 없는 것)
-  const driveRetry = o.driveOn ? ms.filter((m) => m.fulltext && needsDrive(m)).map((m) => m.id) : [];
+  const driveRetry = o.driveOn ? ms.filter((m) => m.fulltext && needsDrive(m) && !m.drivePdf?.fileId).map((m) => m.id) : [];
   const byId = new Map(ms.map((m) => [m.id, m]));
   const titleTodo = base.noDoi
     .map((id) => byId.get(id)!)
