@@ -898,6 +898,7 @@ input[type='radio'], input[type='checkbox'], input[type='range'] { width: auto; 
 .base-view-progress span.ok { background: var(--real); }
 .base-view-input { width: 100%; min-height: 300px; resize: vertical; line-height: 1.75; padding: 12px 14px; }
 .base-view-note { margin: 0; line-height: 1.6; }
+.base-view-preview { margin: 0; padding: 8px 10px; border: 1px solid var(--border, #e5e7eb); border-radius: 6px; white-space: pre-wrap; font-size: 13px; line-height: 1.6; max-height: 9.6em; overflow: hidden; }
 .base-view-guide { font-size: 13px; }
 .base-view-guide summary { cursor: pointer; color: var(--accent); }
 .base-view-guide ol { margin: 8px 0; padding-left: 20px; line-height: 1.7; }

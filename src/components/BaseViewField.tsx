@@ -49,3 +49,22 @@ export function BaseViewField({ value, onChange, label = '나의 기본 관점',
     </div>
   );
 }
+
+/** 저장된 기본 관점 보기 (읽기 전용). 입력·수정은 1단계 설계에서만 한다 — 값은 그대로 프로젝트에 저장된 것 */
+export function BaseViewSummary({ value, onEdit, note }: { value: string; onEdit?: () => void; note?: string }) {
+  const c = checkView(value);
+  return (
+    <div className="base-view">
+      <div className="base-view-head">
+        <span className="field-label">나의 기본 관점 (저장된 값)</span>
+        <span className={`base-view-count ${c.ok ? 'ok' : ''}`}>
+          {c.chars.toLocaleString()} / {VIEW_MIN_CHARS.toLocaleString()}자 · {c.ok ? '기준 충족' : `${c.missing.toLocaleString()}자 더 필요`}
+        </span>
+      </div>
+      <p className="base-view-preview">{value.trim() ? (value.length > 240 ? `${value.slice(0, 240)}…` : value) : '아직 작성하지 않았습니다.'}</p>
+      <p className="muted small base-view-note">
+        {note ?? '기본 관점은 1단계 설계에서 작성·수정합니다.'} {onEdit && <button type="button" className="link small" onClick={onEdit}>설계에서 수정</button>}
+      </p>
+    </div>
+  );
+}

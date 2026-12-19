@@ -4,7 +4,7 @@ import { useStore } from '../store';
 import { newProject } from '../lib/projects';
 import { createProjectFolders, driveReady, obsidianReady } from '../lib/sync';
 import { Modal } from './ui';
-import { BaseViewField } from './BaseViewField';
+import { BaseViewField, BaseViewSummary } from './BaseViewField';
 
 /** 어느 화면에서든 페이지 이동 · 새 프로젝트 창을 열 수 있게 */
 export const NavContext = createContext<{ go: (p: PageKey) => void; newProject: () => void; editProject: (p: Project) => void; openSettings: () => void }>({
@@ -54,7 +54,9 @@ export function ProjectDialog({ edit, onClose }: { edit?: Project; onClose: () =
       keywords: f.keywords.split(/[,\n]/).map((k) => k.trim()).filter(Boolean),
     };
     if (edit) {
-      dispatch({ type: 'updateProject', id: edit.id, patch: data });
+      // 기본 관점은 설계 화면에서만 바꾼다 (창을 연 사이 설계에서 저장한 값을 덮어쓰지 않게)
+      const { defaultView: _view, ...patch } = data;
+      dispatch({ type: 'updateProject', id: edit.id, patch });
       dispatch({ type: 'log', event: { projectId: edit.id, kind: '수정', text: '프로젝트 정보를 수정했습니다.' } });
       toast('프로젝트 정보를 저장했습니다.');
       onClose();
@@ -112,7 +114,11 @@ export function ProjectDialog({ edit, onClose }: { edit?: Project; onClose: () =
           <textarea rows={3} value={f.overview} onChange={(e) => set('overview', e.target.value)} placeholder="연구 목적과 범위를 2~3문장으로" />
         </label>
         <div className="span-2">
-          <BaseViewField value={f.defaultView} onChange={(v) => set('defaultView', v)} note="AI 분석 화면의 '나의 기본 관점'과 같은 값입니다." />
+          {edit ? (
+            <BaseViewSummary value={edit.defaultView} note="기본 관점은 1단계 설계에서 작성·수정합니다 (이 창에서는 바꾸지 않음)." />
+          ) : (
+            <BaseViewField value={f.defaultView} onChange={(v) => set('defaultView', v)} note="처음 만들 때 적어 두거나, 나중에 1단계 설계에서 작성할 수 있습니다." />
+          )}
         </div>
       </div>
       <h4 className="sub-title">학위논문 정보 <span className="muted small">— AI 집필 표지·심사청구서에 들어갑니다 (나중에 입력 가능)</span></h4>

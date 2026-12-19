@@ -19,7 +19,7 @@ import {
 import { CostConfirm, ModelSelect, useCostSettings } from '../components/CostConfirm';
 import { FullTextPanel, fullTextWarnings } from '../components/FullTextPanel';
 import { SectionPicker } from '../components/SectionPicker';
-import { BaseViewField } from '../components/BaseViewField';
+import { BaseViewSummary } from '../components/BaseViewField';
 import { TriagePanel } from '../components/TriagePanel';
 import { SynthesisPanel } from '../components/SynthesisPanel';
 import { addedSincePicks, picksPatch, restorePicks } from '../lib/analysis-picks';
@@ -611,12 +611,7 @@ export function Analysis() {
             <input value={kwText} onChange={(e) => setKwText(e.target.value)} placeholder="예: 모션그래픽, 문화교육, 중국 드라마, 생성형 AI" />
           </label>
           <div className="span-2">
-            <BaseViewField
-              value={brief.view}
-              onChange={(v) => setBrief({ ...brief, view: v })}
-              note="AI 분석·집필·분류는 저장된 관점만 사용합니다. 고친 뒤 아래 ‘프로젝트 기본값으로 저장’을 눌러 주세요."
-            />
-            {brief.view !== project.defaultView && <p className="warn-note small">기본 관점 수정 내용이 아직 저장되지 않았습니다. AI 분석·집필·분류는 저장된 관점만 사용하므로, ‘프로젝트 기본값으로 저장’ 후 실행하세요.</p>}
+            <BaseViewSummary value={project.defaultView} onEdit={() => nav.go('design')} note="AI 분석·집필·분류는 이 저장된 관점을 기준으로 합니다. 작성·수정은 1단계 설계에서 합니다." />
           </div>
           <label className="span-2">
             이번에 특히 알고 싶은 것 (선택)
@@ -627,13 +622,13 @@ export function Analysis() {
           <button
             className="btn btn-sm"
             onClick={() => {
-              dispatch({ type: 'updateProject', id: project.id, patch: { topic: brief.topic.trim() || project.topic, keywords, defaultView: brief.view } });
+              dispatch({ type: 'updateProject', id: project.id, patch: { topic: brief.topic.trim() || project.topic, keywords } });
               toast('프로젝트의 주제·키워드로 저장했습니다.');
             }}
           >
             프로젝트 기본값으로 저장
           </button>
-          {!checkView(brief.view).ok && <span className="warn-tag">기본 관점 {checkView(brief.view).missing.toLocaleString()}자 부족 — 신규 분석·재분석 불가</span>}
+          {!checkView(project.defaultView).ok && <span className="warn-tag">기본 관점 {checkView(project.defaultView).missing.toLocaleString()}자 부족 — 신규 분석·재분석 불가 (<button className="link small" onClick={() => nav.go('design')}>설계</button>)</span>}
           {!conn.ai && <span className="warn-tag">Claude API 키 필요 — <button className="link small" onClick={nav.openSettings}>설정</button></span>}
         </div>
       </Card>

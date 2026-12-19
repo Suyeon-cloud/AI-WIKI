@@ -2998,6 +2998,7 @@ async function reattachPdfTests() {
   integrationTests();
   formatAndPagesTests();
   await finalCheckTests();
+  releasePrepTests();
   console.log(`\n${failed ? '실패' : '모두 통과'}: ${passed}건 통과, ${failed}건 실패`);
   process.exit(failed ? 1 : 0);
 })().catch((e) => {
@@ -3526,4 +3527,17 @@ async function finalCheckTests() {
   ok(one.length === 1, '가장 최근 버전 하나는 크기와 관계없이 보관');
   const pv = read('src/pages/Privacy.tsx');
   ok(pv.includes('고른 폴더의 PDF 목록(이름·크기·수정일)') && pv.includes('ID·이름만 자료 정보에 저장'), '개인정보처리방침: Drive PDF 매칭 반영');
+}
+
+
+/** 17-39. 배포 전 준비: 기본 관점 입력은 설계에서만 */
+function releasePrepTests() {
+  section('17-39. 배포 준비: 기본 관점 입력 위치 정리 · 롤백 문서');
+  const read = (f: string) => readFileSync(join(process.cwd(), f), 'utf8');
+  const an = read('src/pages/Analysis.tsx'), pd = read('src/components/ProjectDialog.tsx'), de = read('src/pages/Design.tsx');
+  ok(de.includes('<BaseViewField'), '설계 화면에서 기본 관점 작성·수정');
+  ok(!an.includes('<BaseViewField') && an.includes('<BaseViewSummary value={project.defaultView}') && !/defaultView: brief\.view/.test(an), '자료 분석: 저장된 관점 읽기 전용 · 저장 버튼이 관점을 바꾸지 않음');
+  ok(pd.includes('edit ? (') && pd.includes('<BaseViewSummary') && pd.includes('const { defaultView: _view, ...patch } = data;'), '프로젝트 정보 수정 창: 읽기 전용 · 저장 시 관점 제외 (새 프로젝트 만들 때만 입력)');
+  const doc = read('docs/deploy-checklist.md');
+  ok(doc.includes('Promote to Production') && doc.includes('6fe42e7') && doc.includes('저장하기 전에'), '배포·롤백 절차 문서');
 }
