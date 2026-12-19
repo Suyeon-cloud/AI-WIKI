@@ -3551,8 +3551,11 @@ function privacyFinalTests() {
   const pv = read('src/pages/Privacy.tsx');
   ok(pv.includes("PRIVACY_CONTACT = { name: '이수연', email: 'limsu02@hufs.ac.kr' }") && pv.includes('공식 운영하는 서비스가 아닙니다'), '책임자·문의 · 개인 연구·교육 목적 명시');
   ok(pv.includes('서비스를 이용하는 동안 보관') && pv.includes('논리적 삭제') && pv.includes('앱에는 탈퇴·완전 삭제 기능이 없습니다') && pv.includes('운영자가 따로 지울 수 없습니다'), '보관 기간 · 논리적 삭제 · 이메일 요청 후 수동 완전 삭제 (구현과 다른 보장 없음)');
-  ok(pv.includes('아일랜드(eu-west-1)') && pv.includes('inference_geo') && pv.includes('iad1') && /확정 전 항목[\s\S]*Vercel/.test(pv), '처리 지역: Supabase 확정 · Anthropic 문서 근거 · Vercel 설정은 확정 전');
-  ok(pv.includes("PRIVACY_EFFECTIVE_DATE = ''") && pv.includes('이 버전의 Production 배포일') && pv.includes('이 페이지를 고치고'), '시행일(배포일)·변경 고지');
+  ok(pv.includes('Supabase (아일랜드, eu-west-1)') && pv.includes('Vercel (미국, 워싱턴 D.C. iad1)') && pv.includes('Hobby 요금제 기준 1시간') && pv.includes('inference_geo'), '처리 지역: Supabase·Vercel 대시보드 확인값 · Vercel 런타임 로그 1시간 · Anthropic 문서 근거');
+  const transfer = pv.slice(pv.indexOf('5. 처리 지역과 국외 이전'), pv.indexOf('6. 책임자와 문의'));
+  ok(['이전받는 자', '이전 항목', '목적', '보유 기간', '거부 방법', 'HTTPS'].every((k) => transfer.includes(k)) && ['Supabase', 'Vercel', 'Anthropic', 'Google', 'OpenAlex', 'jsDelivr', 'KCI'].every((k) => transfer.includes(k)), '국외 이전 고지: 이전받는 자·국가·항목·시기·방법·목적·보유 기간·거부 방법');
+  ok(/확정 전 항목[\s\S]*제28조의8[\s\S]*OpenAlex·jsDelivr/.test(pv) && (transfer.match(/확인 전/g) ?? []).length >= 5, '공식 근거 없는 보유 기간·국가는 확인 전으로 표시');
+  ok(pv.includes("PRIVACY_EFFECTIVE_DATE = '2026-12-19'") && pv.includes('이 페이지를 고치고'), '시행일 2026-12-19 · 변경 고지');
   ok(!read('server/claude.mjs').includes('inference_geo'), '앱이 Anthropic 처리 지역을 지정하지 않음 (방침 문구와 일치)');
   const doc = read('docs/data-deletion.md');
   ok(doc.includes('auth.users') && doc.includes('ai-wiki-fulltext') && doc.includes('ai_wiki_backup') && doc.includes('Drive') && doc.includes('IndexedDB'), '운영 문서: DB·Storage·백업·로컬·Drive 구분');

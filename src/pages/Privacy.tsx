@@ -7,7 +7,7 @@ import { Card, PageHeader } from '../components/ui';
  * 처리 방식이 바뀌면 이 문서와 tests/verify.ts의 17-32 점검을 함께 고친다.
  */
 /** 시행일 — 실제 Production 배포일을 배포 직전에 'YYYY-MM-DD'로 넣는다 (비어 있으면 '배포일에 시행'으로 표시) */
-export const PRIVACY_EFFECTIVE_DATE = '';
+export const PRIVACY_EFFECTIVE_DATE = '2026-12-19';
 export const PRIVACY_CONTACT = { name: '이수연', email: 'limsu02@hufs.ac.kr' } as const;
 
 export const PRIVACY_SERVICES = ['Google 로그인', 'Supabase', 'Google Drive', 'Anthropic Claude API', 'KCI Open API', 'OpenAlex', 'Vercel', 'jsDelivr (OCR 엔진·언어 데이터)', '브라우저 저장소'] as const;
@@ -86,10 +86,24 @@ export function Privacy() {
         </ul>
       </Card>
 
-      <Card title="5. 처리 지역 (국외 이전)">
+      <Card title="5. 처리 지역과 국외 이전">
+        <p className="small">아래 서비스로 보내는 정보는 국외에서 처리·보관될 수 있습니다. 모두 연구자가 해당 기능을 쓸 때 HTTPS로 전송됩니다. 확인하지 못한 항목은 ‘확인 전’으로 적었습니다.</p>
+        <table className="table compact privacy-table">
+          <thead>
+            <tr><th>이전받는 자 (국가)</th><th>이전 항목</th><th>목적</th><th>보유 기간</th><th>거부 방법 (거부 시 영향)</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>Supabase (아일랜드, eu-west-1)</td><td>계정 정보, 연구자료·원문·집필 데이터</td><td>계정별 저장·불러오기</td><td>서비스 이용 기간 (삭제 요청 시 4절 절차)</td><td>로그인하지 않음 (앱을 쓸 수 없음)</td></tr>
+            <tr><td>Vercel (미국, 워싱턴 D.C. iad1)</td><td>웹앱 접속, 앱 서버가 중계하는 요청 (AI·KCI·OpenAlex 요청 내용, 본인 키, 로그인 세션 토큰)</td><td>웹앱 제공, 외부 API 중계</td><td>앱 서버 실행 기록(런타임 로그)은 Hobby 요금제 기준 1시간 (Vercel 문서). 그 밖의 기록은 확인 전</td><td>앱을 쓰지 않음</td></tr>
+            <tr><td>Anthropic (미국 저장, 처리 지역은 연구자 조직 설정)</td><td>본인 API 키, 분석·집필 요청 내용</td><td>AI 분석·분류·집필</td><td>Anthropic 정책에 따름 (확인 전)</td><td>API 키를 입력하지 않음 (AI 기능 사용 불가)</td></tr>
+            <tr><td>Google (전 세계 서버, Google 정책상 거주 국가 밖에서 처리될 수 있음)</td><td>로그인 요청, Drive 파일·폴더 목록·PDF 요청</td><td>로그인, Drive 저장·열람</td><td>Google 정책에 따름 (확인 전)</td><td>Drive를 연결하지 않음 (Drive 기능 사용 불가). 로그인은 필수</td></tr>
+            <tr><td>OpenAlex / OurResearch (국가 확인 전)</td><td>논문 DOI 또는 제목·발행연도 (계정 정보 없음, 앱 서버에서 요청)</td><td>공개 원문 찾기</td><td>확인 전</td><td>공개 원문 찾기를 쓰지 않음</td></tr>
+            <tr><td>jsDelivr (전 세계 CDN, 국가 확인 전)</td><td>OCR 엔진·언어 데이터 파일 요청 (브라우저의 IP 주소가 CDN에 전달됨)</td><td>OCR 실행 파일 받기</td><td>jsDelivr 정책상 필요한 기간 동안 (구체 기간 확인 전)</td><td>OCR을 쓰지 않음</td></tr>
+          </tbody>
+        </table>
         <ul className="privacy-list">
-          <li><b>Supabase (계정 저장소):</b> 아일랜드(eu-west-1) 지역에 저장합니다.</li>
-          <li><b>Anthropic (Claude API):</b> 연구자 본인 API 키로 요청하므로 연구자의 Anthropic 조직·워크스페이스 설정을 따릅니다. 앱은 처리 지역(inference_geo)을 따로 지정하지 않습니다. Anthropic 문서상 기본값은 가능한 모든 지역에서 처리(global)이며, 저장 지역(workspace geo)은 현재 미국만 제공됩니다.</li>
+          <li><b>Anthropic 처리 지역:</b> 앱은 처리 지역(inference_geo)을 따로 지정하지 않습니다. Anthropic 문서상 기본값은 가능한 모든 지역에서 처리(global)이며, 저장 지역(workspace geo)은 현재 미국만 제공됩니다.</li>
+          <li><b>KCI Open API:</b> 국내 기관(한국연구재단) 서비스이나, 요청은 미국의 앱 서버(Vercel)를 거쳐 전달됩니다. KCI 쪽 기록 보유 기간은 확인 전입니다.</li>
         </ul>
       </Card>
 
@@ -105,8 +119,10 @@ export function Privacy() {
       <Card title="7. 확정 전 항목">
         <p className="small">다음 사항은 공식 근거로 아직 확인하지 못했으며, 확인되면 이 문서에 추가합니다.</p>
         <ul className="privacy-list">
-          <li>Vercel(웹앱·앱 서버)의 함수 실행 지역과 접속 기록 보관 — 문서상 기본 실행 지역은 미국(워싱턴 D.C., iad1)이나, 이 프로젝트의 설정 값은 확인 전</li>
-          <li>Google(로그인·Drive), OpenAlex, KCI, jsDelivr의 처리 지역</li>
+          <li>국외 이전의 법적 근거(개인정보 보호법 제28조의8 제1항 각 호 중 해당 근거)</li>
+          <li>Vercel의 런타임 로그 외 기록(요청 기록 등) 보유 기간</li>
+          <li>Anthropic·Google이 받은 요청의 보유 기간, Google의 구체 처리 국가</li>
+          <li>OpenAlex·jsDelivr의 처리 국가와 구체 보유 기간, KCI의 요청 기록 보유 기간</li>
         </ul>
       </Card>
     </div>
