@@ -3212,7 +3212,7 @@ function privacyTests() {
   ok(/remove\(\[cloudPath/.test(read('src/lib/fulltext-store.ts')) && doc.includes('원문 파일을 함께 지웁니다'), '원문 삭제: 기기·계정 저장소 원문 함께 삭제 (문서와 같음)');
   const pkg = read('package.json') + read('index.html');
   ok(!/analytics|gtag|sentry|posthog|hotjar/i.test(pkg) && doc.includes('방문 분석 도구는 쓰지 않습니다'), '광고·방문 분석 도구 없음 (문서와 같음)');
-  ok(/확정 전 항목/.test(doc) && !/\d+\s*(일|개월|년)\s*(동안|간)\s*보관/.test(doc) && (doc.match(/[a-z0-9._-]+@[a-z0-9.-]+\.[a-z]{2,}/gi) ?? []).every((e) => e === 'limsu02@hufs.ac.kr'), '임의 보유 기간 없음 · 연락처는 확정된 운영자 이메일만 · 미확인 지역은 확정 전 항목');
+  ok(/확정 전 항목/.test(doc) && !/\d+\s*(일|개월|년)\s*(동안|간)\s*보관/.test(doc) && (doc.match(/[a-z0-9._-]+@[a-z0-9.-]+\.[a-z]{2,}/gi) ?? []).every((e) => ['limsu02@hufs.ac.kr', 'privacy@supabase.com', 'privacy@vercel.com', 'privacy@anthropic.com', 'anthropic_privacy@kimchang.com', 'privacy@openalex.org'].includes(e)), '임의 보유 기간 없음 · 연락처는 확정된 운영자 이메일만 · 미확인 지역은 확정 전 항목');
 }
 
 
@@ -3554,6 +3554,7 @@ function privacyFinalTests() {
   ok(pv.includes('Supabase (아일랜드, eu-west-1)') && pv.includes('Vercel (미국, 워싱턴 D.C. iad1)') && pv.includes('Hobby 요금제 기준 1시간') && pv.includes('inference_geo'), '처리 지역: Supabase·Vercel 대시보드 확인값 · Vercel 런타임 로그 1시간 · Anthropic 문서 근거');
   const transfer = pv.slice(pv.indexOf('5. 처리 지역과 국외 이전'), pv.indexOf('6. 책임자와 문의'));
   ok(['이전받는 자', '이전 항목', '목적', '보유 기간', '거부 방법', 'HTTPS'].every((k) => transfer.includes(k)) && ['Supabase', 'Vercel', 'Anthropic', 'Google', 'OpenAlex', 'jsDelivr', 'KCI'].every((k) => transfer.includes(k)), '국외 이전 고지: 이전받는 자·국가·항목·시기·방법·목적·보유 기간·거부 방법');
+  ok(pv.includes('privacy@supabase.com') && pv.includes('privacy@vercel.com') && pv.includes('privacy@anthropic.com') && pv.includes('privacy@openalex.org') && pv.includes('jsDelivr: 공식 개인정보 문의처 확인 전') && pv.includes('3개월 뒤 삭제'), '이전받는 자별 공식 문의처 · 미확인 문의처는 확인 전');
   ok(/확정 전 항목[\s\S]*제28조의8[\s\S]*OpenAlex·jsDelivr/.test(pv) && (transfer.match(/확인 전/g) ?? []).length >= 5, '공식 근거 없는 보유 기간·국가는 확인 전으로 표시');
   ok(pv.includes("PRIVACY_EFFECTIVE_DATE = '2026-12-19'") && pv.includes('이 페이지를 고치고'), '시행일 2026-12-19 · 변경 고지');
   ok(!read('server/claude.mjs').includes('inference_geo'), '앱이 Anthropic 처리 지역을 지정하지 않음 (방침 문구와 일치)');

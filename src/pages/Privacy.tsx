@@ -97,12 +97,23 @@ export function Privacy() {
             <tr><td>Vercel (미국, 워싱턴 D.C. iad1)</td><td>웹앱 접속, 앱 서버가 중계하는 요청 (AI·KCI·OpenAlex 요청 내용, 본인 키, 로그인 세션 토큰)</td><td>웹앱 제공, 외부 API 중계</td><td>앱 서버 실행 기록(런타임 로그)은 Hobby 요금제 기준 1시간 (Vercel 문서). 그 밖의 기록은 확인 전</td><td>앱을 쓰지 않음</td></tr>
             <tr><td>Anthropic (미국 저장, 처리 지역은 연구자 조직 설정)</td><td>본인 API 키, 분석·집필 요청 내용</td><td>AI 분석·분류·집필</td><td>Anthropic 정책에 따름 (확인 전)</td><td>API 키를 입력하지 않음 (AI 기능 사용 불가)</td></tr>
             <tr><td>Google (전 세계 서버, Google 정책상 거주 국가 밖에서 처리될 수 있음)</td><td>로그인 요청, Drive 파일·폴더 목록·PDF 요청</td><td>로그인, Drive 저장·열람</td><td>Google 정책에 따름 (확인 전)</td><td>Drive를 연결하지 않음 (Drive 기능 사용 불가). 로그인은 필수</td></tr>
-            <tr><td>OpenAlex / OurResearch (국가 확인 전)</td><td>논문 DOI 또는 제목·발행연도 (계정 정보 없음, 앱 서버에서 요청)</td><td>공개 원문 찾기</td><td>확인 전</td><td>공개 원문 찾기를 쓰지 않음</td></tr>
+            <tr><td>OpenAlex / Impactstory, Inc. (국가 확인 전)</td><td>논문 DOI 또는 제목·발행연도 (계정 정보 없음, 앱 서버에서 요청하므로 연구자 IP 주소는 전달되지 않음)</td><td>공개 원문 찾기</td><td>요청 기록은 3개월 뒤 삭제 (OpenAlex 방침)</td><td>공개 원문 찾기를 쓰지 않음</td></tr>
             <tr><td>jsDelivr (전 세계 CDN, 국가 확인 전)</td><td>OCR 엔진·언어 데이터 파일 요청 (브라우저의 IP 주소가 CDN에 전달됨)</td><td>OCR 실행 파일 받기</td><td>jsDelivr 정책상 필요한 기간 동안 (구체 기간 확인 전)</td><td>OCR을 쓰지 않음</td></tr>
           </tbody>
         </table>
         <ul className="privacy-list">
           <li><b>Anthropic 처리 지역:</b> 앱은 처리 지역(inference_geo)을 따로 지정하지 않습니다. Anthropic 문서상 기본값은 가능한 모든 지역에서 처리(global)이며, 저장 지역(workspace geo)은 현재 미국만 제공됩니다.</li>
+          <li>
+            <b>이전받는 자의 개인정보 문의처 (각 사 공식 방침 기준):</b>
+            <ul>
+              <li>Supabase Pte. Ltd.: privacy@supabase.com</li>
+              <li>Vercel Inc.: privacy@vercel.com, Privacy Request Center (datarequest.vercel.com/privacy)</li>
+              <li>Anthropic PBC: privacy@anthropic.com · 국내대리인 앤트로픽코리아 유한회사 (anthropic_privacy@kimchang.com)</li>
+              <li>Google LLC: Google 개인정보처리방침의 문의 페이지 (support.google.com/policies)</li>
+              <li>Impactstory, Inc. (OpenAlex): privacy@openalex.org</li>
+              <li>jsDelivr: 공식 개인정보 문의처 확인 전</li>
+            </ul>
+          </li>
           <li><b>KCI Open API:</b> 국내 기관(한국연구재단) 서비스이나, 요청은 미국의 앱 서버(Vercel)를 거쳐 전달됩니다. KCI 쪽 기록 보유 기간은 확인 전입니다.</li>
         </ul>
       </Card>
@@ -122,7 +133,7 @@ export function Privacy() {
           <li>국외 이전의 법적 근거(개인정보 보호법 제28조의8 제1항 각 호 중 해당 근거)</li>
           <li>Vercel의 런타임 로그 외 기록(요청 기록 등) 보유 기간</li>
           <li>Anthropic·Google이 받은 요청의 보유 기간, Google의 구체 처리 국가</li>
-          <li>OpenAlex·jsDelivr의 처리 국가와 구체 보유 기간, KCI의 요청 기록 보유 기간</li>
+          <li>OpenAlex·jsDelivr의 처리 국가, jsDelivr의 구체 보유 기간과 개인정보 문의처, KCI의 요청 기록 보유 기간</li>
         </ul>
       </Card>
     </div>
