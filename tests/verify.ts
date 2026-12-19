@@ -2999,6 +2999,7 @@ async function reattachPdfTests() {
   formatAndPagesTests();
   await finalCheckTests();
   releasePrepTests();
+  privacyFinalTests();
   console.log(`\n${failed ? '실패' : '모두 통과'}: ${passed}건 통과, ${failed}건 실패`);
   process.exit(failed ? 1 : 0);
 })().catch((e) => {
@@ -3211,7 +3212,7 @@ function privacyTests() {
   ok(/remove\(\[cloudPath/.test(read('src/lib/fulltext-store.ts')) && doc.includes('원문 파일을 함께 지웁니다'), '원문 삭제: 기기·계정 저장소 원문 함께 삭제 (문서와 같음)');
   const pkg = read('package.json') + read('index.html');
   ok(!/analytics|gtag|sentry|posthog|hotjar/i.test(pkg) && doc.includes('방문 분석 도구는 쓰지 않습니다'), '광고·방문 분석 도구 없음 (문서와 같음)');
-  ok(/확정 전 항목/.test(doc) && !/\d+\s*(일|개월|년)\s*(동안|간)\s*보관/.test(doc) && !/@[a-z0-9.-]+\.[a-z]{2,}/i.test(doc), '확인되지 않은 보유 기간·연락처는 쓰지 않고 확정 전 항목으로 표시');
+  ok(/확정 전 항목/.test(doc) && !/\d+\s*(일|개월|년)\s*(동안|간)\s*보관/.test(doc) && (doc.match(/[a-z0-9._-]+@[a-z0-9.-]+\.[a-z]{2,}/gi) ?? []).every((e) => e === 'limsu02@hufs.ac.kr'), '임의 보유 기간 없음 · 연락처는 확정된 운영자 이메일만 · 미확인 지역은 확정 전 항목');
 }
 
 
@@ -3540,4 +3541,20 @@ function releasePrepTests() {
   ok(pd.includes('edit ? (') && pd.includes('<BaseViewSummary') && pd.includes('const { defaultView: _view, ...patch } = data;'), '프로젝트 정보 수정 창: 읽기 전용 · 저장 시 관점 제외 (새 프로젝트 만들 때만 입력)');
   const doc = read('docs/deploy-checklist.md');
   ok(doc.includes('Promote to Production') && doc.includes('6fe42e7') && doc.includes('저장하기 전에'), '배포·롤백 절차 문서');
+}
+
+
+/** 17-40. 개인정보처리방침 확정 정책 반영 · 수동 삭제 운영 문서 */
+function privacyFinalTests() {
+  section('17-40. 개인정보처리방침 확정 정책 · 삭제 운영 문서');
+  const read = (f: string) => readFileSync(join(process.cwd(), f), 'utf8');
+  const pv = read('src/pages/Privacy.tsx');
+  ok(pv.includes("PRIVACY_CONTACT = { name: '이수연', email: 'limsu02@hufs.ac.kr' }") && pv.includes('공식 운영하는 서비스가 아닙니다'), '책임자·문의 · 개인 연구·교육 목적 명시');
+  ok(pv.includes('서비스를 이용하는 동안 보관') && pv.includes('논리적 삭제') && pv.includes('앱에는 탈퇴·완전 삭제 기능이 없습니다') && pv.includes('운영자가 따로 지울 수 없습니다'), '보관 기간 · 논리적 삭제 · 이메일 요청 후 수동 완전 삭제 (구현과 다른 보장 없음)');
+  ok(pv.includes('아일랜드(eu-west-1)') && pv.includes('inference_geo') && pv.includes('iad1') && /확정 전 항목[\s\S]*Vercel/.test(pv), '처리 지역: Supabase 확정 · Anthropic 문서 근거 · Vercel 설정은 확정 전');
+  ok(pv.includes("PRIVACY_EFFECTIVE_DATE = ''") && pv.includes('이 버전의 Production 배포일') && pv.includes('이 페이지를 고치고'), '시행일(배포일)·변경 고지');
+  ok(!read('server/claude.mjs').includes('inference_geo'), '앱이 Anthropic 처리 지역을 지정하지 않음 (방침 문구와 일치)');
+  const doc = read('docs/data-deletion.md');
+  ok(doc.includes('auth.users') && doc.includes('ai-wiki-fulltext') && doc.includes('ai_wiki_backup') && doc.includes('Drive') && doc.includes('IndexedDB'), '운영 문서: DB·Storage·백업·로컬·Drive 구분');
+  ok(read('docs/deploy-checklist.md').includes('PRIVACY_EFFECTIVE_DATE'), '배포 절차에 시행일 기입 단계');
 }

@@ -9,6 +9,7 @@
    - `supabase/manual/backup-user-state.sql`은 옛 단일 테이블(`ai_wiki_user_state`)만 복사한다. 변경분 저장으로 전환된 계정의 데이터(`ai_wiki_user_meta`, `ai_wiki_materials`)는 담지 않으므로, 이 SQL만으로는 백업이 되지 않는다.
 
 ## 2. 배포
+- 병합 직전에 `src/pages/Privacy.tsx`의 `PRIVACY_EFFECTIVE_DATE`에 실제 배포일('YYYY-MM-DD')을 넣어 커밋한다 (개인정보처리방침 시행일).
 - `origin/main`이 `6fe42e7`인지, 브랜치가 main 위에 fast-forward 가능한지 확인 → main fast-forward → 일반 push.
 - Vercel Production 완료 후: 새 번들 이름, Supabase 주소(`rxymdtdeqtrxuscbbjpw`), `/api/claude` 비로그인 401 확인.
 

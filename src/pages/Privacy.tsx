@@ -2,15 +2,21 @@ import { Card, PageHeader } from '../components/ui';
 
 /**
  * 개인정보처리방침 — 로그인 전후 모두 #privacy로 연다.
- * 현재 배포 코드에서 확인한 처리 내용만 적는다. 확인되지 않은 보유 기간·운영자 연락처·보안 수준 등은 쓰지 않고 '확정 전 항목'으로 밝힌다.
+ * 현재 배포 코드에서 확인한 처리 내용과 운영자가 확정한 정책만 적는다. 공식 근거로 확인되지 않은 처리 지역 등은 '확정 전 항목'으로 밝힌다.
+ * 수동 삭제 절차는 docs/data-deletion.md.
  * 처리 방식이 바뀌면 이 문서와 tests/verify.ts의 17-32 점검을 함께 고친다.
  */
+/** 시행일 — 실제 Production 배포일을 배포 직전에 'YYYY-MM-DD'로 넣는다 (비어 있으면 '배포일에 시행'으로 표시) */
+export const PRIVACY_EFFECTIVE_DATE = '';
+export const PRIVACY_CONTACT = { name: '이수연', email: 'limsu02@hufs.ac.kr' } as const;
+
 export const PRIVACY_SERVICES = ['Google 로그인', 'Supabase', 'Google Drive', 'Anthropic Claude API', 'KCI Open API', 'OpenAlex', 'Vercel', 'jsDelivr (OCR 엔진·언어 데이터)', '브라우저 저장소'] as const;
 
 export function Privacy() {
   return (
     <div className="privacy">
       <PageHeader title="개인정보처리방침" desc="AI-WIKI가 어떤 정보를 어디에 저장하고 어떤 외부 서비스로 보내는지, 현재 서비스 코드 기준으로 설명합니다." />
+      <p className="notice small">AI-WIKI는 {PRIVACY_CONTACT.name}이 개인 연구·교육 목적으로 개발·운영하는 웹앱이며, 한국외국어대학교가 공식 운영하는 서비스가 아닙니다.</p>
 
       <Card title="1. 수집하는 정보와 이용 목적">
         <table className="table compact privacy-table">
@@ -65,9 +71,12 @@ export function Privacy() {
         <p className="muted small">앱 서버는 Claude API 키·KCI 인증키를 저장하지 않고 요청마다 전달만 하며, 오류 메시지에도 키를 넣지 않도록 처리합니다. 각 외부 서비스가 받은 정보를 어떻게 보관하는지는 해당 서비스의 정책을 따릅니다.</p>
       </Card>
 
-      <Card title="4. 삭제와 연구자의 선택">
+      <Card title="4. 보관 기간, 삭제와 연구자의 선택">
         <ul className="privacy-list">
-          <li>자료를 삭제하면 화면과 앱 데이터에서 빠지고, 계정 저장소에는 ‘삭제됨’ 표시가 남는 방식으로 기록됩니다 (행 자체를 지우지 않음).</li>
+          <li><b>보관 기간:</b> 계정 정보와 연구자료는 서비스를 이용하는 동안 보관하며, 삭제를 요청하면 아래 절차로 처리합니다. 자동으로 정해진 기간이 지나 지우는 기능은 없습니다.</li>
+          <li><b>앱 안의 삭제(논리적 삭제):</b> 자료를 삭제하면 화면과 앱 데이터에서 빠지고, 계정 저장소에는 ‘삭제됨’ 표시가 남는 방식으로 기록됩니다 (행 자체를 지우지 않음).</li>
+          <li><b>완전 삭제·회원 탈퇴:</b> 앱에는 탈퇴·완전 삭제 기능이 없습니다. 아래 문의 이메일로 요청하면 운영자가 확인 후 계정 저장소(Supabase)의 계정·연구자료 행과 원문·종합 분석 파일, 운영자가 만든 백업 사본을 직접 지우고 결과를 회신합니다. Supabase가 자체적으로 보관하는 백업은 해당 서비스의 보관 정책에 따라 사라지며, 운영자가 따로 지울 수 없습니다.</li>
+          <li>운영자는 연구자 브라우저에 저장된 데이터와 연구자 본인 Drive의 파일을 지울 수 없습니다. 이들은 연구자가 직접 지웁니다.</li>
           <li>자료의 원문을 삭제하면 이 기기의 원문·PDF 원본과 계정 저장소의 원문 파일을 함께 지웁니다.</li>
           <li>Google Drive에 저장한 파일은 연구자 본인 Drive에 있으며, 앱에서 지우지 않습니다. Drive에서 직접 관리합니다.</li>
           <li>Drive 연결 해제 시 Google에 토큰 폐기를 요청하고 이 탭의 토큰을 지웁니다.</li>
@@ -77,14 +86,27 @@ export function Privacy() {
         </ul>
       </Card>
 
-      <Card title="5. 확정 전 항목">
-        <p className="small">다음 사항은 아직 정해지지 않았으며, 정해지면 이 문서에 추가합니다.</p>
+      <Card title="5. 처리 지역 (국외 이전)">
         <ul className="privacy-list">
-          <li>계정 정보·연구자료의 보유 기간과 ‘삭제됨’ 표시 자료의 완전 삭제 시점</li>
-          <li>회원 탈퇴(계정 삭제) 절차</li>
-          <li>개인정보 보호 책임자와 문의 연락처</li>
-          <li>외부 서비스의 데이터 저장 지역(국외 이전 여부)과 서버 접속 기록 보관</li>
-          <li>이 방침의 시행일과 변경 고지 방법</li>
+          <li><b>Supabase (계정 저장소):</b> 아일랜드(eu-west-1) 지역에 저장합니다.</li>
+          <li><b>Anthropic (Claude API):</b> 연구자 본인 API 키로 요청하므로 연구자의 Anthropic 조직·워크스페이스 설정을 따릅니다. 앱은 처리 지역(inference_geo)을 따로 지정하지 않습니다. Anthropic 문서상 기본값은 가능한 모든 지역에서 처리(global)이며, 저장 지역(workspace geo)은 현재 미국만 제공됩니다.</li>
+        </ul>
+      </Card>
+
+      <Card title="6. 책임자와 문의, 시행일">
+        <ul className="privacy-list">
+          <li><b>개발·운영 및 개인정보 보호 책임자:</b> {PRIVACY_CONTACT.name}</li>
+          <li><b>문의·삭제 요청:</b> <a href={`mailto:${PRIVACY_CONTACT.email}`}>{PRIVACY_CONTACT.email}</a></li>
+          <li><b>시행일:</b> {PRIVACY_EFFECTIVE_DATE || '이 버전의 Production 배포일'}</li>
+          <li><b>변경 고지:</b> 방침이 바뀌면 이 페이지를 고치고 시행일을 갱신합니다.</li>
+        </ul>
+      </Card>
+
+      <Card title="7. 확정 전 항목">
+        <p className="small">다음 사항은 공식 근거로 아직 확인하지 못했으며, 확인되면 이 문서에 추가합니다.</p>
+        <ul className="privacy-list">
+          <li>Vercel(웹앱·앱 서버)의 함수 실행 지역과 접속 기록 보관 — 문서상 기본 실행 지역은 미국(워싱턴 D.C., iad1)이나, 이 프로젝트의 설정 값은 확인 전</li>
+          <li>Google(로그인·Drive), OpenAlex, KCI, jsDelivr의 처리 지역</li>
         </ul>
       </Card>
     </div>
