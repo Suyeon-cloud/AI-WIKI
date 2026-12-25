@@ -570,7 +570,7 @@ ${others ? `[이미 쓴 다른 장 (앞부분)]\n${others}\n` : ''}
             {t.chapters.some((c) => c.text.trim()) && (
               <details>
                 <summary className="small">전체 원고 읽기 (읽기 전용)</summary>
-                <div className="small" style={{ whiteSpace: 'pre-wrap', maxHeight: 480, overflow: 'auto', marginTop: 8 }}>
+                <div className="small" style={{ whiteSpace: 'pre-wrap', maxHeight: 480, overflow: 'auto', marginTop: 'var(--space-8)' }}>
                   {t.chapters.map((c) => `${c.title}\n\n${c.text}`).join('\n\n')}
                 </div>
               </details>
@@ -662,7 +662,7 @@ ${others ? `[이미 쓴 다른 장 (앞부분)]\n${others}\n` : ''}
                 ))}
               </ul>
             )}
-            <label className="field" style={{ marginTop: 10 }}>
+            <label className="field" style={{ marginTop: 'var(--space-10)' }}>
               <span className="field-label">AI 전체 분석 결과 참고 (선택)</span>
               <select value={insightId} onChange={(e) => setInsightId(e.target.value)}>
                 <option value="">사용 안 함</option>
@@ -708,7 +708,7 @@ ${others ? `[이미 쓴 다른 장 (앞부분)]\n${others}\n` : ''}
                   <span className="spacer" />
                   <label className="small">
                     분량
-                    <select value={length} onChange={(e) => setLength(Number(e.target.value))} style={{ width: 'auto', marginLeft: 6 }}>
+                    <select value={length} onChange={(e) => setLength(Number(e.target.value))} style={{ width: 'auto', marginLeft: 'var(--space-6)' }}>
                       {[2000, 4000, 6000, 8000, 12000].map((n) => <option key={n} value={n}>{n.toLocaleString()}자</option>)}
                     </select>
                   </label>

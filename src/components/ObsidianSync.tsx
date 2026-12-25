@@ -264,11 +264,11 @@ export function ObsidianSync({ importOnly = false, onOpenSettings }: { importOnl
                 <span className="io-label">저장</span>
                 <button className="btn" onClick={save} disabled={!!busy || !project}>현재 프로젝트 자료 저장 ({targets.length}건)</button>
               </div>
-              <label className="radio small" style={{ marginTop: 6 }}>
+              <label className="radio small" style={{ marginTop: 'var(--space-6)' }}>
                 <input type="checkbox" checked={onlyChanged} onChange={(e) => setOnlyChanged(e.target.checked)} />
                 마지막 저장 이후 바뀐 자료만 (프로젝트 자료 {materials.length}건 중 {changed.length}건)
               </label>
-              <label className="radio small" style={{ marginTop: 4 }}>
+              <label className="radio small" style={{ marginTop: 'var(--space-4)' }}>
                 <input type="checkbox" checked={overwrite} onChange={(e) => setOverwrite(e.target.checked)} />
                 Obsidian에서 수정된 노트도 덮어쓰기 (기본: 건너뛰고 알림)
               </label>

@@ -157,7 +157,7 @@ export function ProjectDialog({ edit, onClose }: { edit?: Project; onClose: () =
             <input type="checkbox" checked={makeFolders && canFolders} disabled={!canFolders} onChange={(e) => setMakeFolders(e.target.checked)} />
             Obsidian · Google Drive에 같은 이름의 프로젝트 폴더 만들기 (<code>프로젝트/자료</code>, <code>프로젝트/AI 생성</code>)
           </label>
-          <div className="muted small" style={{ marginTop: 4 }}>
+          <div className="muted small" style={{ marginTop: 'var(--space-4)' }}>
             현재 연결: Obsidian {obsidianReady() ? '✔' : '✕'} · Google Drive {driveReady() ? '✔' : '✕'}
             {!canFolders && ' — 연구 설정에서 연결하면 대시보드에서 언제든 폴더를 만들 수 있습니다.'}
           </div>

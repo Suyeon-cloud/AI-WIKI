@@ -70,7 +70,7 @@ export function Sidebar({ page, onNavigate }: { page: PageKey; onNavigate: (p: P
             자료 {materials.length}건 · {project.status}
           </div>
         )}
-        <button className="btn btn-sm full" style={{ marginTop: 8 }} onClick={nav.newProject}>
+        <button className="btn btn-sm full" style={{ marginTop: 'var(--space-8)' }} onClick={nav.newProject}>
           ＋ 새 프로젝트
         </button>
       </div>

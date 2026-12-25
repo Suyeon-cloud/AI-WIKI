@@ -138,7 +138,7 @@ export function ProjectListPanel() {
                       </button>
                       <button
                         className="btn btn-sm btn-danger-ghost"
-                        style={{ marginLeft: 8 }}
+                        style={{ marginLeft: 'var(--space-8)' }}
                         onClick={() => {
                           const ok = window.confirm(
                             `'${p.name}' 프로젝트를 삭제하시겠습니까?\nAI WIKI에 저장된 해당 프로젝트의 자료, AI 결과물 및 프로젝트 기록이 삭제됩니다.\nObsidian 및 Google Drive의 원본 파일과 폴더는 삭제되지 않습니다.`,
@@ -271,7 +271,7 @@ export function MaterialStatsPanel() {
               </div>
             ))}
           </div>
-          <div className="vbars" style={{ marginTop: 16 }}>
+          <div className="vbars" style={{ marginTop: 'var(--space-16)' }}>
             {byRel.map(({ r, n }) => (
               <div key={r} className="vbar">
                 <span className="vbar-num">{n}</span>

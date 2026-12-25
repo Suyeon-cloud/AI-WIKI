@@ -142,7 +142,7 @@ export function DriveImportModal({ onClose }: { onClose: () => void }) {
         <Empty>{busy ?? '불러오는 중…'}</Empty>
       ) : (
         <>
-          <div className="actions" style={{ marginTop: 6 }}>
+          <div className="actions" style={{ marginTop: 'var(--space-6)' }}>
             <button className="link small" onClick={() => setPicked(new Map([...picked, ...importable.map((f) => [f.id, f] as const)]))} disabled={!importable.length}>
               이 폴더 파일 모두 선택
             </button>

@@ -273,7 +273,7 @@ export function KciImport() {
           </>
         )}
       </div>
-      <label className="radio small" style={{ marginTop: 10 }}>
+      <label className="radio small" style={{ marginTop: 'var(--space-10)' }}>
         <input type="checkbox" checked={useAi && ai} disabled={!ai} onChange={(e) => setUseAi(e.target.checked)} />
         Claude AI로 서지사항·초록 보완 {ai ? '(규칙으로 못 찾은 항목을 AI가 원문에서 다시 찾음)' : '— 연구 설정에서 API 키를 넣으면 사용 가능'}
       </label>

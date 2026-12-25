@@ -100,7 +100,7 @@ export function DriveSync() {
             {busy && <span className="muted small">{busy}</span>}
           </div>
           {status === 'connected' && (
-            <div className="btn-group" style={{ marginTop: 10 }}>
+            <div className="btn-group" style={{ marginTop: 'var(--space-10)' }}>
               <button className="btn" onClick={() => setOpen(true)} disabled={!!busy}>
                 Drive 자료 목록 열기
               </button>
