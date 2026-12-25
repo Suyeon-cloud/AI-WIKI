@@ -535,7 +535,7 @@ ${others ? `[이미 쓴 다른 장 (앞부분)]\n${others}\n` : ''}
           desc="장별 원고를 모아 국문초록·ABSTRACT·각주·인용·참고문헌을 점검하고, 해당 유형의 형식에 맞춰 HWPX로 출력합니다."
           badges={<><StatusBadge s="ai">{aiModelLabel(aiWritingModel())}</StatusBadge><span className="chip chip-strong">스킬: {isJournal ? 'journal-article-writing' : 'hufs-thesis-writing'}</span><span className="chip">{isJournal ? '학술지논문' : '학위논문'} — 유형은 <button className="link small" onClick={() => nav.go('design')}>설계</button>에서 변경</span></>}
         />
-        <div className="writing-layout">
+        <div className="writing-layout compose-layout">
           <div className="writing-side">
           <Card title={isJournal ? '논문 정보' : '논문 정보 (표지·심사청구서)'} extra={<button className="link small" onClick={() => nav.editProject(project)}>{isJournal ? '저자 정보 수정' : '학과·지도교수 수정'}</button>}>
             <label className="field">

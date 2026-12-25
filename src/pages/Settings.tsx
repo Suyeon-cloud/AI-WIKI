@@ -128,7 +128,8 @@ export function Settings() {
       <ProjectListPanel />
 
       <div className="settings-layout">
-        <div>
+        <div className="settings-group">
+          <h2 className="settings-group-title">프로젝트 · 연결 · 활동</h2>
           <Card title="현재 프로젝트" extra={project && <><FolderButton p={project} /><button className="btn btn-sm" onClick={() => nav.editProject(project)}>정보 수정</button></>}>
             {project ? (
               <dl className="meta">
@@ -168,8 +169,9 @@ export function Settings() {
           <YoutubeEnrich />
         </div>
 
-        <div>
-          <Card title="데이터 백업 · 복원" extra={<span className="ok-tag">Supabase · 계정별 저장</span>}>
+        <div className="settings-group">
+          <h2 className="settings-group-title">데이터 관리</h2>
+          <Card className="backup-card" title="데이터 백업 · 복원" extra={<span className="ok-tag">Supabase · 계정별 저장</span>}>
             <p className="muted small">프로젝트·자료(관점·서지정보 포함)·AI 결과물·집필 원고를 JSON 파일 하나로 백업합니다. API 키와 Google 로그인 정보는 포함되지 않습니다.</p>
             {storageError && <p className="notice err">⚠ {storageError} 최근 변경은 아직 서버에 저장되지 않았습니다. 먼저 전체 백업을 받아 주세요.</p>}
             <div className="actions">
@@ -189,7 +191,7 @@ export function Settings() {
             </Card>
           )}
 
-          <Card title="데이터 초기화">
+          <Card className="danger-zone" title="데이터 초기화">
             <p className="muted small">현재 로그인한 계정의 모든 프로젝트·자료·AI 결과물을 Supabase에서 지웁니다. Obsidian·Drive에 저장한 파일은 지워지지 않습니다. 먼저 전체 백업을 받으세요.</p>
             {confirmReset ? (
               <div className="actions">

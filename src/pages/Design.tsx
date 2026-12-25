@@ -54,11 +54,13 @@ export function Design() {
         badges={<span className="chip chip-strong">{project.degree} 학위논문</span>}
       />
 
+      <div className="design-layout">
       <Card
+        className="design-info"
         title="연구 주제 · 목적 · 문제"
         extra={<button className="link small" onClick={() => nav.editProject(project)}>학위·학과·지도교수 정보 수정</button>}
       >
-        <div className="form-grid">
+        <div className="form-grid design-form">
           <label className="span-2">
             연구 주제 <b className="req">*</b>
             <input value={f.topic} onChange={(e) => set('topic', e.target.value)} placeholder="예: AI 모션그래픽을 활용한 중국 드라마 문화교육 콘텐츠" />
@@ -75,7 +77,7 @@ export function Design() {
             연구 문제 (한 줄에 하나)
             <textarea rows={3} value={f.questions} onChange={(e) => set('questions', e.target.value)} placeholder={'연구 문제 1: …\n연구 문제 2: …'} />
           </label>
-          <div className="span-2">
+          <div className="span-2 design-view">
             <BaseViewField value={f.defaultView} onChange={(v) => set('defaultView', v)} note="자료 분석·집필·분류는 저장된 관점만 사용합니다. 고친 뒤 아래 ‘저장’을 눌러 주세요." />
           </div>
         </div>
@@ -88,7 +90,8 @@ export function Design() {
         <p className="muted small">연구 문제는 연구자 기록으로만 보관되며, 이번 단계에서는 AI 요청에 새로 넣지 않습니다.</p>
       </Card>
 
-      <Writing mode="outline" />
+      <div className="design-outline"><Writing mode="outline" /></div>
+      </div>
     </>
   );
 }

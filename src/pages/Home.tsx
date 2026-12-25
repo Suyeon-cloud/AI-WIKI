@@ -73,53 +73,74 @@ export function Home() {
   ];
   const doneCount = checks.filter((x) => x.done).length;
 
+  const next = checks.find((x) => !x.done);
+  const chapters = thesis?.chapters ?? [];
+  const status: { key: PageKey; no: number; title: string; done: boolean; value: string }[] = [
+    { key: 'design', no: 1, title: '설계', done: steps.design, value: chapters.length ? `목차 ${chapters.length}개 장` : '목차 없음' },
+    { key: 'collect', no: 2, title: '자료 수집 · 조사', done: steps.collect, value: `자료 ${materials.length.toLocaleString()}건` },
+    { key: 'analysis', no: 3, title: '자료 분석', done: steps.analysis, value: `AI 결과물 ${outputs.length.toLocaleString()}건` },
+    { key: 'writing', no: 4, title: '챕터 집필', done: steps.writing, value: chapters.length ? `작성 ${chapters.filter((c) => c.text.trim()).length} / ${chapters.length}장` : '—' },
+    { key: 'compose', no: 5, title: '통합 집필', done: steps.compose, value: thesis?.abstractKo.trim() ? '국문초록 있음' : '국문초록 없음' },
+  ];
+
   return (
     <>
-      <section className="hero">
-        <div>
-          <div className="hero-kicker">논문 연구 워크스페이스</div>
-          <h1>모은 자료에서 논문까지, 한 흐름으로</h1>
-          <p>
-            KCI에서 논문을 검색하거나 논문 PDF를 넣으면 초록과 서지사항이 정리되고, Claude AI가 모은 자료 전체를 읽어 연구 공백과 인사이트를 짚어 줍니다. 마지막에는
-            학위논문(한국외대 서식)이나 학술지 투고 원고를 HWPX로 만듭니다.
+      {/* 머리말: 현재 프로젝트와 다음 작업 (큰 배너 대신) */}
+      <section className="home-head">
+        <div className="home-head-main">
+          <div className="home-kicker">시작하기 · 논문 연구 워크스페이스</div>
+          <h1>{project ? project.name : '모은 자료에서 논문까지, 한 흐름으로'}</h1>
+          <p className="muted">
+            {project
+              ? `프로젝트 ${state.projects.length}개 · 전체 연구자료 ${state.materials.length.toLocaleString()}건 · AI 결과물 ${state.aiOutputs.length.toLocaleString()}건`
+              : 'KCI 검색이나 논문 PDF로 자료를 모으고, Claude AI와 함께 분석해 학위논문·학술지 원고를 HWPX로 만듭니다.'}
           </p>
-          <div className="btn-group">
-            {project ? (
-              <button className="btn btn-primary" onClick={() => nav.go('collect')}>
-                자료 수집 계속하기 →
-              </button>
-            ) : (
-              <button className="btn btn-primary" onClick={nav.newProject}>
-                ＋ 첫 프로젝트 만들기
-              </button>
-            )}
-            <button className="btn" onClick={() => nav.go('dashboard')}>
-              프로젝트 관리
-            </button>
-          </div>
         </div>
-        <div className="hero-stats">
-          <div>
-            <b>{state.projects.length}</b>
-            <span>프로젝트</span>
-          </div>
-          <div>
-            <b>{state.materials.length}</b>
-            <span>연구자료</span>
-          </div>
-          <div>
-            <b>{state.aiOutputs.length}</b>
-            <span>AI 결과물</span>
-          </div>
+        <div className="home-head-actions">
+          {project ? (
+            <button className="btn btn-primary" onClick={() => nav.go('collect')}>자료 수집 계속하기 →</button>
+          ) : (
+            <button className="btn btn-primary" onClick={nav.newProject}>＋ 첫 프로젝트 만들기</button>
+          )}
+          <button className="btn" onClick={() => nav.go('dashboard')}>프로젝트 관리</button>
         </div>
       </section>
 
+      {next && (
+        <div className="next-task" role="status">
+          <span className="next-label">다음 작업</span>
+          <div className="next-body">
+            <b>{next.title}</b>
+            <span className="muted small">{next.desc}</span>
+          </div>
+          <button className="btn btn-sm btn-primary" onClick={next.run}>{next.action}</button>
+        </div>
+      )}
+
+      {/* 연구 현황: 5단계 진행 (실제 데이터) — 누르면 해당 화면 */}
       <section className="card">
         <div className="card-head">
-          <h3>동작 흐름도</h3>
+          <h3>연구 현황</h3>
           <span className="muted small">단계를 누르면 해당 화면으로 이동합니다</span>
         </div>
-        <FlowDiagram go={nav.go} />
+        <ol className="status-steps">
+          {status.map((x) => (
+            <li key={x.key}>
+              <button className={`status-step ${x.done ? 'done' : ''}`} onClick={() => nav.go(x.key)}>
+                <span className="status-no" aria-hidden>{x.done ? '✓' : x.no}</span>
+                <span className="status-text">
+                  <b>{x.title}</b>
+                  <span>{x.value}</span>
+                </span>
+                <span className="sr-only">{x.done ? ' (진행함)' : ' (아직 안 함)'}</span>
+              </button>
+            </li>
+          ))}
+        </ol>
+        <details className="flow-more">
+          <summary>동작 흐름과 외부 저장소 보기</summary>
+          <FlowDiagram go={nav.go} />
+        </details>
       </section>
 
       <div className="grid-2-1">
@@ -151,10 +172,10 @@ export function Home() {
           </ol>
         </section>
 
-        <section className="card">
-          <div className="card-head">
+        <details className="card help-card">
+          <summary className="card-head">
             <h3>AI 분석과 AI 집필은 어떻게 다른가요?</h3>
-          </div>
+          </summary>
           <div className="diff-box">
             <div>
               <h4>◎ AI 분석 — 판단과 인사이트</h4>
@@ -176,7 +197,7 @@ export function Home() {
             라이브러리에는 내가 모은 원본 자료만 들어갑니다. AI가 만든 분석·원고는 <b>AI 결과물</b>로 따로 보관되고, Google Drive·Obsidian에서도{' '}
             <code>프로젝트/AI 생성</code> 폴더에 따로 저장됩니다.
           </p>
-        </section>
+        </details>
       </div>
     </>
   );

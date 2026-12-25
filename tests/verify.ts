@@ -3003,6 +3003,7 @@ async function reattachPdfTests() {
   uiComponentTests();
   sidebarHeaderTests();
   chapterWorkspaceTests();
+  screensRefineTests();
   console.log(`\n${failed ? '실패' : '모두 통과'}: ${passed}건 통과, ${failed}건 실패`);
   process.exit(failed ? 1 : 0);
 })().catch((e) => {
@@ -3616,4 +3617,21 @@ function chapterWorkspaceTests() {
   const css = read('src/styles.css');
   const layer = css.slice(css.indexOf('DESIGN 04'));
   ok(/\.doc-editor \{[^}]*font-size: 16px; line-height: 1\.8/.test(layer) && layer.includes('760px') && layer.includes('@container main') && !/#[0-9a-fA-F]{3,8}\b/.test(layer), '문서형 편집기 16px·행간 1.8·읽기 폭 760px, 본문 폭 기준 다단 전환, 색은 토큰만');
+}
+
+
+/** 17-44. 주요 화면 정돈: 시작하기 현황·다음 작업 · 설계/설정 그룹 · 기존 기능 유지 */
+function screensRefineTests() {
+  section('17-44. 주요 화면 정돈');
+  const read = (f: string) => readFileSync(join(process.cwd(), f), 'utf8');
+  const home = read('src/pages/Home.tsx');
+  ok(!home.includes('className="hero"') && home.includes('className="next-task"') && home.includes('checks.find((x) => !x.done)') && home.includes('stepProgress('), '시작하기: 큰 배너 대신 머리말 · 다음 작업(체크리스트의 첫 미완료) · 실제 데이터 현황');
+  ok(home.includes('<FlowDiagram go={nav.go} />') && home.includes('시작 체크리스트') && home.includes("nav.go('dashboard')") && home.includes('AI 분석과 AI 집필은 어떻게 다른가요?'), '시작하기: 흐름도·체크리스트·프로젝트 관리·안내 내용 유지 (접기)');
+  const design = read('src/pages/Design.tsx');
+  ok(design.includes('className="design-layout"') && design.includes('<Writing mode="outline" />') && design.includes('BaseViewField') && design.includes('onClick={save}'), '설계: 연구 정보·기본 관점·목차 배치, 저장 그대로');
+  const set = read('src/pages/Settings.tsx');
+  ok(set.includes('데이터 관리') && set.includes('className="danger-zone"') && set.includes('전체 백업 받기') && set.includes('ImportFlow') && set.includes('초기화 확인'), '연구 설정: 그룹 제목 · 백업/복원 · 위험 영역 구분, 기능 유지');
+  const css = read('src/styles.css');
+  const layer = css.slice(css.indexOf('DESIGN 05'));
+  ok(!/#[0-9a-fA-F]{3,8}\b/.test(layer) && layer.includes('.compose-layout') && layer.includes('.login-card') && layer.includes('.pdf-toolbar') && layer.includes('.privacy'), '화면 정돈 층: 통합 집필·로그인·PDF 뷰어·개인정보처리방침 포함, 색은 토큰만');
 }

@@ -1366,3 +1366,109 @@ body.writing-focus .doc-card { border-color: transparent; box-shadow: none; }
 .check-list label { display: flex; align-items: flex-start; gap: var(--space-8); padding: var(--space-6) 0; font-size: var(--fs-sm); line-height: var(--lh-normal); cursor: pointer; }
 .check-list label input { margin-top: 2px; flex: 0 0 auto; }
 .check-list label > span:first-of-type { flex: 1; min-width: 0; word-break: keep-all; overflow-wrap: anywhere; }
+
+/* ═══════════ DESIGN 05 — 주요 화면 정돈 ═══════════ */
+/* 공통: 머리말 · 카드 반복감 · 긴 설명 */
+.page-header { margin-bottom: var(--space-20); padding-bottom: var(--space-12); }
+.page-header p { max-width: 76ch; font-size: var(--fs-sm); color: var(--text-muted); word-break: keep-all; }
+.card { padding: var(--space-18) var(--space-20); margin-bottom: var(--space-14); }
+.card-head { margin-bottom: var(--space-12); }
+.card-head .muted.small, .card-extra .muted.small { color: var(--text-muted); }
+.card > p.muted.small, .card > .muted.small { max-width: 80ch; line-height: var(--lh-relaxed); word-break: keep-all; }
+.section-head { margin-top: var(--space-32); border-top: var(--border); }
+.section-head h2 { font-size: var(--fs-xl); }
+
+/* 시작하기: 작은 머리말 · 다음 작업 · 연구 현황 */
+.home-head { display: flex; justify-content: space-between; align-items: flex-end; gap: var(--space-16); flex-wrap: wrap; margin-bottom: var(--space-16); padding-bottom: var(--space-16); border-bottom: var(--border); }
+.home-head-main { min-width: 0; }
+.home-kicker { font-size: var(--fs-2xs); font-weight: var(--fw-semibold); color: var(--blue-600); letter-spacing: 0.04em; margin-bottom: var(--space-4); }
+.home-head h1 { font-size: var(--fs-2xl); font-weight: var(--fw-bold); color: var(--text-strong); letter-spacing: -0.02em; line-height: var(--lh-tight); word-break: keep-all; overflow-wrap: anywhere; }
+.home-head p { margin: var(--space-6) 0 0; font-size: var(--fs-sm); }
+.home-head-actions { display: flex; gap: var(--space-8); flex-wrap: wrap; }
+.next-task { display: flex; align-items: center; gap: var(--space-14); margin-bottom: var(--space-14); padding: var(--space-12) var(--space-16); border: var(--border-width) solid var(--blue-200); border-radius: var(--radius-lg); background: var(--blue-50); }
+.next-label { flex: 0 0 auto; padding: var(--space-2) var(--space-8); border-radius: var(--radius-full); background: var(--primary); color: var(--text-on-primary); font-size: var(--fs-2xs); font-weight: var(--fw-semibold); }
+.next-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.next-body b { color: var(--text-strong); font-size: var(--fs-sm); }
+.status-steps { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: var(--space-8); }
+.status-step { display: flex; align-items: center; gap: var(--space-10); width: 100%; height: 100%; padding: var(--space-12); border: var(--border); border-radius: var(--radius-lg); background: var(--surface); text-align: left; cursor: pointer; transition: border-color 0.12s, background-color 0.12s; }
+.status-step:hover { border-color: var(--blue-300); background: var(--gray-25); }
+.status-no { flex: 0 0 26px; height: 26px; display: grid; place-items: center; border-radius: var(--radius-full); border: 1.5px solid var(--gray-300); color: var(--gray-600); font-size: var(--fs-xs); font-weight: var(--fw-semibold); }
+.status-step.done .status-no { border-color: var(--blue-500); background: var(--blue-50); color: var(--blue-600); }
+.status-text { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.status-text b { font-size: var(--fs-sm); color: var(--text-strong); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.status-text span { font-size: var(--fs-xs); color: var(--text-muted); }
+.flow-more { margin-top: var(--space-12); }
+.flow-more > summary, .help-card > summary { cursor: pointer; list-style: none; }
+.flow-more > summary { display: inline-flex; font-size: var(--fs-xs); color: var(--blue-600); }
+.flow-more > summary::-webkit-details-marker, .help-card > summary::-webkit-details-marker { display: none; }
+.flow-more[open] > summary { margin-bottom: var(--space-10); }
+.help-card > summary { margin-bottom: 0; }
+.help-card > summary::after { content: '›'; margin-left: auto; color: var(--gray-400); font-size: var(--fs-lg); transition: transform 0.12s; }
+.help-card[open] > summary { margin-bottom: var(--space-12); }
+.help-card[open] > summary::after { transform: rotate(90deg); }
+.grid-2-1 { align-items: start; }
+.checklist li { padding: var(--space-8) 0; }
+
+/* 설계: 연구 정보와 목차를 나란히 (넓은 화면) */
+.design-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.design-form > .span-2 { grid-column: span 1; }
+.design-form > .design-view { grid-column: 1 / -1; }
+.design-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0 var(--space-16); align-items: start; }
+@container main (min-width: 1180px) {
+  .design-layout { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); }
+  .design-outline { position: sticky; top: calc(var(--space-60)); }
+}
+@container main (max-width: 720px) { .design-form { grid-template-columns: minmax(0, 1fr); } }
+.design-outline .paper-tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+
+/* 자료 수집 · 라이브러리: 검색 · 필터 · 목록 가독성 */
+.filters { gap: var(--space-10); padding: var(--space-12) var(--space-14); background: var(--surface-subtle); border: var(--border); border-radius: var(--radius-lg); }
+.filters label { color: var(--gray-600); font-weight: var(--fw-medium); }
+.lib-table .table td { font-size: var(--fs-sm); }
+.lib-table .table .cell-title, .table .cell-title { color: var(--text-strong); font-weight: var(--fw-medium); line-height: var(--lh-normal); }
+.lib-table .table tr.selected td, .table tr.active td { background: var(--blue-50); }
+.lib-side { top: var(--space-60); }
+.collect-tabs { gap: var(--space-8); }
+.collect-tab { padding: var(--space-12) var(--space-14); }
+.collect-tab span { line-height: var(--lh-normal); }
+.stats .stat, .stat { border-radius: var(--radius-lg); }
+.stat b { font-size: var(--fs-2xl); color: var(--text-strong); }
+
+/* 자료 분석: 설정(좌) · 결과(우) 위계, 그래프 · 비교표 */
+.analysis-layout > .pick-list { background: var(--surface-subtle); box-shadow: none; }
+.synth-visuals { border-top: var(--border); padding-top: var(--space-14); }
+.synth-section h4, .sub-title { font-size: var(--fs-sm); color: var(--text-strong); }
+.compare-table th { position: sticky; top: 0; z-index: 1; background: var(--surface-subtle); }
+.compare-table td { font-size: var(--fs-sm); line-height: var(--lh-relaxed); }
+.compare-table tr:hover td { background: var(--gray-25); }
+.synth-visuals svg text { font-family: inherit; }
+
+/* 통합 집필: 현황(좌) · 원고/검토(우) */
+.compose-layout { grid-template-columns: 360px minmax(0, 1fr); }
+.compose-layout .writing-side .card { box-shadow: none; }
+@container main (max-width: 1080px) { .compose-layout { grid-template-columns: minmax(0, 1fr); } }
+
+/* 연구 설정: 그룹 제목 · 백업/복원 · 위험 영역 */
+.settings-group-title { margin: 0 0 var(--space-10); font-size: var(--fs-xs); font-weight: var(--fw-semibold); color: var(--text-muted); letter-spacing: 0.04em; }
+.backup-card { border-color: var(--blue-200); background: linear-gradient(var(--blue-50), var(--surface) 72px); }
+.danger-zone { border-color: var(--red-200); }
+.danger-zone .card-head h3 { color: var(--red-700); }
+
+/* 로그인 · 팝업 · PDF 뷰어 · 개인정보처리방침 */
+.login-card { border: var(--border); box-shadow: var(--shadow-lg); border-radius: var(--radius-xl); }
+.login-card h1 { color: var(--text-strong); letter-spacing: -0.02em; }
+.modal-head { border-bottom: var(--border); }
+.modal-head h3 { font-size: var(--fs-lg); }
+.modal-body { line-height: var(--lh-relaxed); }
+.modal-foot { border-top: var(--border); }
+.pdf-toolbar { background: var(--surface); border-bottom: var(--border); }
+.pdf-scroll { background: var(--gray-100); }
+.privacy .card { box-shadow: none; }
+.privacy .privacy-table th { background: var(--surface-subtle); }
+.privacy .privacy-list { font-size: var(--fs-sm); }
+
+@container main (max-width: 900px) {
+  .status-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .next-task { flex-wrap: wrap; }
+}
+@container main (max-width: 480px) { .status-steps { grid-template-columns: minmax(0, 1fr); } }
