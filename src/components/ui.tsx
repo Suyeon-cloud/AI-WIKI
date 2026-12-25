@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useEffect, useRef, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 
 /** 열린 팝업 순서 — Esc는 맨 위 팝업만 닫는다 */
 const modalStack: object[] = [];
@@ -171,4 +171,21 @@ export function Toasts() {
       ))}
     </div>
   );
+}
+
+/**
+ * 탭 목록 키보드 조작 (WAI-ARIA tabs): ←/→(↑/↓)로 이전·다음 탭, Home/End로 처음·끝.
+ * activate가 true면 포커스를 옮기며 선택도 바꾸고, false면 포커스만 옮겨 Enter·Space로 선택한다.
+ */
+export function tabListKeys(activate = true) {
+  return (e: ReactKeyboardEvent<HTMLElement>) => {
+    if (!['ArrowRight', 'ArrowLeft', 'ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;
+    const tabs = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]:not(:disabled)'));
+    const i = tabs.indexOf(document.activeElement as HTMLButtonElement);
+    if (i < 0 || !tabs.length) return;
+    e.preventDefault();
+    const n = e.key === 'Home' ? 0 : e.key === 'End' ? tabs.length - 1 : (i + (e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : -1) + tabs.length) % tabs.length;
+    tabs[n].focus();
+    if (activate) tabs[n].click();
+  };
 }

@@ -3,7 +3,7 @@ import type { Para } from '../types';
 import { newMaterial, useStore, useProject } from '../store';
 import { PARAS, extractYouTubeId, isValidUrl, ytThumb } from '../lib/utils';
 import { driveConfigured } from '../lib/drive';
-import { Card, NeedProject, PageHeader, StatusBadge } from '../components/ui';
+import { Card, NeedProject, PageHeader, StatusBadge, tabListKeys } from '../components/ui';
 import { KciImport } from '../components/KciImport';
 import { KciSearch } from '../components/KciSearch';
 import { DriveImportModal } from '../components/DriveImport';
@@ -128,9 +128,9 @@ export function Collect({ initialTab = 'search' }: { initialTab?: CollectTab }) 
         badges={<span className="chip chip-strong">현재 폴더 자료 {materials.length}건</span>}
       />
 
-      <div className="collect-tabs">
+      <div className="collect-tabs" role="tablist" aria-label="자료 수집 방법" onKeyDown={tabListKeys()}>
         {TABS.map((t) => (
-          <button key={t.key} className={`collect-tab ${tab === t.key ? 'active' : ''}`} onClick={() => setTab(t.key)}>
+          <button key={t.key} role="tab" aria-selected={tab === t.key} tabIndex={tab === t.key ? 0 : -1} className={`collect-tab ${tab === t.key ? 'active' : ''}`} onClick={() => setTab(t.key)}>
             <b>{t.label}</b>
             <span>{t.desc}</span>
           </button>

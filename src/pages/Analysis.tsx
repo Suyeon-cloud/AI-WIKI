@@ -35,7 +35,7 @@ import {
   type AnalysisBrief,
   type CollectionResult,
 } from '../lib/prompts';
-import { Card, Empty, NeedProject, PageHeader, Relevance, SourceTag, StatusBadge } from '../components/ui';
+import { Card, Empty, NeedProject, PageHeader, Relevance, SourceTag, StatusBadge, tabListKeys } from '../components/ui';
 import { OutputList } from '../components/Outputs';
 import { useNav } from '../components/ProjectDialog';
 import { useConnections } from '../components/Sidebar';
@@ -633,24 +633,24 @@ export function Analysis() {
         </div>
       </Card>
 
-      <div className="tabs analysis-tabs" role="tablist">
-        <button role="tab" aria-selected={tab === 'all'} className={tab === 'all' ? 'active' : ''} onClick={() => setTab('all')}>
+      <div className="tabs analysis-tabs" role="tablist" aria-label="분석 방식" onKeyDown={tabListKeys()}>
+        <button role="tab" aria-selected={tab === 'all'} tabIndex={tab === 'all' ? 0 : -1} className={tab === 'all' ? 'active' : ''} onClick={() => setTab('all')}>
           <b>전체 분석</b>
           <small>모은 자료 전체를 종합 분석</small>
         </button>
-        <button role="tab" aria-selected={tab === 'one'} className={tab === 'one' ? 'active' : ''} onClick={() => setTab('one')}>
+        <button role="tab" aria-selected={tab === 'one'} tabIndex={tab === 'one' ? 0 : -1} className={tab === 'one' ? 'active' : ''} onClick={() => setTab('one')}>
           <b>선택 논문 분석</b>
           <small>한 편을 깊게 분석</small>
         </button>
-        <button role="tab" aria-selected={tab === 'triage'} className={tab === 'triage' ? 'active' : ''} onClick={() => setTab('triage')}>
+        <button role="tab" aria-selected={tab === 'triage'} tabIndex={tab === 'triage' ? 0 : -1} className={tab === 'triage' ? 'active' : ''} onClick={() => setTab('triage')}>
           <b>자료 분류 · 선별</b>
           <small>핵심·보조 자료 가려내기</small>
         </button>
-        <button role="tab" aria-selected={tab === 'synth'} className={tab === 'synth' ? 'active' : ''} onClick={() => setTab('synth')}>
+        <button role="tab" aria-selected={tab === 'synth'} tabIndex={tab === 'synth' ? 0 : -1} className={tab === 'synth' ? 'active' : ''} onClick={() => setTab('synth')}>
           <b>종합 분석</b>
           <small>비교 카드·주제별·최종 종합</small>
         </button>
-        <button role="tab" aria-selected={tab === 'history'} className={tab === 'history' ? 'active' : ''} onClick={() => setTab('history')}>
+        <button role="tab" aria-selected={tab === 'history'} tabIndex={tab === 'history' ? 0 : -1} className={tab === 'history' ? 'active' : ''} onClick={() => setTab('history')}>
           <b>분석 기록</b>
           <small>저장된 AI 결과물</small>
         </button>

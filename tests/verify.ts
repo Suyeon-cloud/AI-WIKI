@@ -3000,6 +3000,7 @@ async function reattachPdfTests() {
   await finalCheckTests();
   releasePrepTests();
   privacyFinalTests();
+  uiComponentTests();
   console.log(`\n${failed ? '실패' : '모두 통과'}: ${passed}건 통과, ${failed}건 실패`);
   process.exit(failed ? 1 : 0);
 })().catch((e) => {
@@ -3561,4 +3562,20 @@ function privacyFinalTests() {
   const doc = read('docs/data-deletion.md');
   ok(doc.includes('auth.users') && doc.includes('ai-wiki-fulltext') && doc.includes('ai_wiki_backup') && doc.includes('Drive') && doc.includes('IndexedDB'), '운영 문서: DB·Storage·백업·로컬·Drive 구분');
   ok(read('docs/deploy-checklist.md').includes('PRIVACY_EFFECTIVE_DATE'), '배포 절차에 시행일 기입 단계');
+}
+
+
+/** 17-41. 공통 UI: 탭 접근성(역할·선택 상태·키보드) · 토큰 기반 컴포넌트 스타일 */
+function uiComponentTests() {
+  section('17-41. 공통 UI 컴포넌트 · 탭 키보드 조작');
+  const read = (f: string) => readFileSync(join(process.cwd(), f), 'utf8');
+  const ui = read('src/components/ui.tsx');
+  ok(ui.includes('export function tabListKeys') && ["'ArrowRight'", "'ArrowLeft'", "'Home'", "'End'"].every((k) => ui.includes(k)) && ui.includes('if (activate) tabs[n].click()'), '탭 키보드 조작: 화살표·Home·End, 선택 방식 지정');
+  const groups: [string, string][] = [['src/pages/Analysis.tsx', '분석 방식'], ['src/pages/Collect.tsx', '자료 수집 방법'], ['src/pages/Writing.tsx', '장 선택'], ['src/pages/Writing.tsx', '논문 유형']];
+  ok(groups.every(([f, label]) => read(f).includes(`role="tablist" aria-label="${label}"`)), '탭 묶음마다 tablist 역할과 이름');
+  ok(read('src/pages/Writing.tsx').includes('aria-label="논문 유형" onKeyDown={tabListKeys(false)}'), '논문 유형 탭은 화살표로 바로 바꾸지 않음 (Enter·Space로 선택)');
+  ok(read('src/pages/Collect.tsx').includes('aria-selected={tab === t.key} tabIndex={tab === t.key ? 0 : -1}') && (read('src/pages/Analysis.tsx').match(/tabIndex=\{tab === '/g) ?? []).length === 5, '선택된 탭만 Tab 키 순서에 (roving tabindex)');
+  const css = read('src/styles.css');
+  const layer = css.slice(css.indexOf('DESIGN 02'));
+  ok(layer.includes(':focus-visible') && layer.includes('prefers-reduced-motion') && layer.includes('.chapter-tabs button') && !/#[0-9a-fA-F]{3,8}\b/.test(layer), '컴포넌트 층: 포커스 표시 · 움직임 줄이기 · 장 선택 버튼 스타일 · 색은 토큰만');
 }

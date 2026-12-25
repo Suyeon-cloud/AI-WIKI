@@ -22,7 +22,7 @@ import { IntegrationReviewCard } from '../components/IntegrationReviewCard';
 import { PageEstimateCard, figureLike } from '../components/PageEstimateCard';
 import { estimatePages } from '../lib/page-estimate';
 import { saveOutputToDrive } from '../lib/sync';
-import { Card, Empty, NeedProject, PageHeader, StatusBadge } from '../components/ui';
+import { Card, Empty, NeedProject, PageHeader, StatusBadge, tabListKeys } from '../components/ui';
 import { OutputList } from '../components/Outputs';
 import { useNav } from '../components/ProjectDialog';
 import { useConnections } from '../components/Sidebar';
@@ -405,12 +405,12 @@ ${others ? `[이미 쓴 다른 장 (앞부분)]\n${others}\n` : ''}
   if (mode === 'outline')
     return (
       <>
-      <div className="tabs analysis-tabs paper-tabs" role="tablist">
-        <button role="tab" aria-selected={!isJournal} className={!isJournal ? 'active' : ''} onClick={() => switchType('학위논문')} disabled={!!busy}>
+      <div className="tabs analysis-tabs paper-tabs" role="tablist" aria-label="논문 유형" onKeyDown={tabListKeys(false)}>
+        <button role="tab" aria-selected={!isJournal} tabIndex={!isJournal ? 0 : -1} className={!isJournal ? 'active' : ''} onClick={() => switchType('학위논문')} disabled={!!busy}>
           <b>학위논문</b>
           <small>한국외대 학위논문 서식 · 표지·심사청구서·인정서 포함</small>
         </button>
-        <button role="tab" aria-selected={isJournal} className={isJournal ? 'active' : ''} onClick={() => switchType('학술지논문')} disabled={!!busy}>
+        <button role="tab" aria-selected={isJournal} tabIndex={isJournal ? 0 : -1} className={isJournal ? 'active' : ''} onClick={() => switchType('학술지논문')} disabled={!!busy}>
           <b>학술지논문</b>
           <small>투고 원고 형식 · 제목·초록·본문·참고문헌 · 유형별 원고는 따로 보관</small>
         </button>
@@ -680,11 +680,11 @@ ${others ? `[이미 쓴 다른 장 (앞부분)]\n${others}\n` : ''}
             extra={<span className="muted small">{chapter && !isJournal ? `이 장 예상 ${estimatePages({ chapters: [chapter], abstractKo: '', abstractEn: '' }, { figures: figureLike(t) }).body}쪽 · ` : ''}전체 {totalChars.toLocaleString()}자{!isJournal ? ` · 논문 예상 ${estimatePages(t, { references: refs.length, figures: figureLike(t) }).total}쪽 (한글에서 확인)` : ''}</span>}
           >
             {t.chapters.length > 0 && (
-              <div className="chapter-tabs">
+              <div className="chapter-tabs" role="tablist" aria-label="장 선택" onKeyDown={tabListKeys()}>
                 {t.chapters.map((c) => (
-                  <button key={c.id} className={c.id === active ? 'active' : ''} onClick={() => setActive(c.id)}>
+                  <button key={c.id} role="tab" aria-selected={c.id === active} tabIndex={c.id === active || (!active && c === t.chapters[0]) ? 0 : -1} title={c.title} className={c.id === active ? 'active' : ''} onClick={() => setActive(c.id)}>
                     {c.title.split('.')[0] || '장'}
-                    {c.text.trim() && <i className="dot" />}
+                    {c.text.trim() && <i className="dot" aria-label="작성됨" />}
                   </button>
                 ))}
               </div>
