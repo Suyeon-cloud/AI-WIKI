@@ -4,7 +4,7 @@ import { StoreProvider } from './store';
 import { refreshAi } from './lib/ai';
 import { GuestApp } from './components/GuestApp';
 import type { PageKey, Project } from './types';
-import { pageFromHash as fromHash, Sidebar } from './components/Sidebar';
+import { pageFromHash as fromHash, Sidebar, useDrawerFocus } from './components/Sidebar';
 import { Toasts } from './components/ui';
 import { Footer } from './components/Footer';
 import { TopBar } from './components/TopBar';
@@ -42,12 +42,7 @@ function Workspace() {
   // 사이드바: 넓은 화면은 접기, 좁은 화면은 메뉴 버튼으로 여는 서랍 (화면 상태만, 저장하지 않음)
   const [collapsed, setCollapsed] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
-  useEffect(() => {
-    if (!menuOpen) return;
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setMenuOpen(false); };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [menuOpen]);
+  useDrawerFocus(menuOpen, () => setMenuOpen(false));
 
   useEffect(() => {
     const onHash = () => setPage(fromHash());

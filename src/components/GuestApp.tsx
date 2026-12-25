@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { PageKey } from '../types';
-import { Brand, pageFromHash, SideNav } from './Sidebar';
+import { Brand, pageFromHash, SideNav, useDrawerFocus } from './Sidebar';
 import { Crumb } from './TopBar';
 import { Card, PageHeader } from './ui';
 import { Footer } from './Footer';
@@ -77,12 +77,7 @@ export function GuestApp({ errorMessage }: { errorMessage?: string | null }) {
     return () => window.removeEventListener('hashchange', onHash);
   }, []);
   const [menuOpen, setMenuOpen] = useState(false);
-  useEffect(() => {
-    if (!menuOpen) return;
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setMenuOpen(false); };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [menuOpen]);
+  useDrawerFocus(menuOpen, () => setMenuOpen(false));
   const go = useCallback((p: PageKey) => {
     setMenuOpen(false);
     window.location.hash = p;
@@ -121,15 +116,15 @@ export function GuestApp({ errorMessage }: { errorMessage?: string | null }) {
 function GuestHome({ go }: { go: (p: PageKey) => void }) {
   return (
     <>
-      <section className="hero">
-        <div>
-          <div className="hero-kicker">로그인 전 둘러보기</div>
+      <section className="home-head guest-head">
+        <div className="home-head-main">
+          <div className="home-kicker">로그인 전 둘러보기 · 논문 연구 워크스페이스</div>
           <h1>자료 수집부터 논문 원고까지, 한 흐름으로</h1>
-          <p>석사논문과 연구자료를 논문 주제 단위로 모으고 분석하며, Claude AI와 함께 학위논문·학술지논문 원고를 작성해 HWPX(한글) 파일로 출력합니다.</p>
-          <div className="actions">
-            <button className="btn" onClick={() => go('collect')}>기능 둘러보기</button>
-            <span className="hero-note">로그인은 오른쪽 위 ‘로그인’ 버튼에서 합니다.</span>
-          </div>
+          <p className="muted">석사논문과 연구자료를 논문 주제 단위로 모으고 분석하며, Claude AI와 함께 학위논문·학술지논문 원고를 작성해 HWPX(한글) 파일로 출력합니다.</p>
+        </div>
+        <div className="home-head-actions">
+          <button className="btn btn-primary" onClick={() => go('collect')}>기능 둘러보기 →</button>
+          <span className="muted small guest-login-hint">로그인은 오른쪽 위 ‘로그인’ 버튼에서 합니다.</span>
         </div>
       </section>
       <Card title="동작 흐름" extra={<span className="muted small">단계를 누르면 해당 기능 소개로 이동합니다</span>}>

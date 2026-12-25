@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from 'react';
+import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { authUser, subscribeAuth } from '../lib/auth';
 import { crumbOf } from '../lib/nav';
 import type { PageKey } from '../types';
@@ -43,7 +43,7 @@ function SaveStatus() {
       role="status"
       title={pendingSave ? '저장 중입니다. 완료 표시 전에 새로고침하거나 창을 닫으면 이번 변경은 서버에 저장되지 않습니다.' : `내 계정의 Supabase에 저장됨${saveMode === 'split' ? ' (변경분 저장)' : ''}`}
     >
-      <i aria-hidden /> {pendingSave ? '저장 중…' : `저장됨${savedAt ? ` · ${savedAt}` : ''}`}
+      <i aria-hidden /> <span className="save-text">{pendingSave ? '저장 중…' : `저장됨${savedAt ? ` · ${savedAt}` : ''}`}</span>
     </span>
   );
 }
@@ -54,10 +54,13 @@ export function TopBar({ page, onMenu, menuOpen }: { page: PageKey; onMenu: () =
   const c = useConnections();
   const signOut = useSignOut();
   const nav = useNav();
+  // 헤더 높이를 CSS 변수로 알려 집필 도구 막대가 헤더 아래에 붙게 한다 (줄바꿈·글자 크기 변화 대응)
+  const ref = useRef<HTMLElement | null>(null);
+  useTopbarHeight(ref);
   const need = [!c.ai && 'Claude API', !c.drive && 'Google Drive', !c.obsidian && 'Obsidian'].filter(Boolean).join('·');
 
   return (
-    <header className="topbar">
+    <header className="topbar" ref={ref}>
       <Crumb page={page} onMenu={onMenu} menuOpen={menuOpen} />
       <div className="topbar-right">
         <SaveStatus />
@@ -78,4 +81,18 @@ export function TopBar({ page, onMenu, menuOpen }: { page: PageKey; onMenu: () =
       </div>
     </header>
   );
+}
+
+/** 헤더 실제 높이 → --topbar-h (화면 상태만) */
+export function useTopbarHeight(ref: { current: HTMLElement | null }) {
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const apply = () => document.documentElement.style.setProperty('--topbar-h', `${Math.ceil(el.getBoundingClientRect().height)}px`);
+    apply();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(apply);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [ref]);
 }

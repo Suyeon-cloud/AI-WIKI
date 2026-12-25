@@ -33,6 +33,35 @@ export function useSignOut() {
   };
 }
 
+/**
+ * 좁은 화면 서랍: 열면 서랍 안(닫기 버튼)으로 포커스, Tab은 서랍 안에서만 돌고, Esc·닫기 후 메뉴 버튼으로 포커스를 돌려준다.
+ */
+export function useDrawerFocus(open: boolean, close: () => void) {
+  useEffect(() => {
+    if (!open) return;
+    const drawer = document.getElementById('app-sidebar');
+    const opener = document.activeElement as HTMLElement | null;
+    // 서랍이 보이게 된 뒤 포커스를 옮긴다 (숨김 상태에서는 포커스가 가지 않음)
+    const t = window.setTimeout(() => drawer?.querySelector<HTMLElement>('.side-close')?.focus(), 30);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') { close(); return; }
+      if (e.key !== 'Tab' || !drawer) return;
+      const items = Array.from(drawer.querySelectorAll<HTMLElement>('button:not(:disabled), select:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])')).filter((x) => x.offsetParent !== null);
+      if (!items.length) return;
+      const first = items[0], last = items[items.length - 1];
+      if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.clearTimeout(t);
+      window.removeEventListener('keydown', onKey);
+      // 닫히면 숨겨지는 서랍 안에 포커스가 남지 않도록 연 버튼(☰)으로 돌려준다
+      if (opener?.isConnected && (drawer?.contains(document.activeElement) || document.activeElement === document.body)) opener.focus();
+    };
+  }, [open]);
+}
+
 /** 로고 + (넓은 화면) 접기 / (좁은 화면) 닫기 버튼 */
 export function Brand({ collapsed, onToggle, onClose }: { collapsed?: boolean; onToggle?: () => void; onClose?: () => void }) {
   return (
@@ -61,19 +90,20 @@ export function SideNav({ page, go, done }: { page: PageKey; go: (p: PageKey) =>
   const current = navKeyOf(page);
   const item = (n: (typeof NAV)[number]) => {
     const active = current === n.key;
-    const isDone = !!(n.step && done?.[n.key as StepKey]);
+    // 시작 표시: 해당 단계에 저장된 결과가 있다는 뜻 (단계 완료 판정이 아님)
+    const started = !!(n.step && done?.[n.key as StepKey]);
     return (
       <button
         key={n.key}
         type="button"
-        className={`nav-item ${n.step ? 'nav-step' : ''} ${active ? 'active' : ''} ${isDone ? 'done' : ''}`}
+        className={`nav-item ${n.step ? 'nav-step' : ''} ${active ? 'active' : ''} ${started ? 'started' : ''}`}
         onClick={() => go(n.key)}
         aria-current={active ? 'page' : undefined}
-        title={n.label}
+        title={started ? `${n.label} — 시작함 (완료 판정 아님)` : n.label}
       >
-        <span className="nav-icon" aria-hidden>{n.step ? (isDone && !active ? '✓' : n.step) : n.icon}</span>
+        <span className="nav-icon" aria-hidden>{n.step ?? n.icon}</span>
         <span className="nav-label">{n.label}</span>
-        {isDone && <span className="sr-only"> (진행함)</span>}
+        {started && <span className="sr-only"> (시작함)</span>}
       </button>
     );
   };
@@ -85,6 +115,7 @@ export function SideNav({ page, go, done }: { page: PageKey; go: (p: PageKey) =>
       <ol className="nav-steps" aria-labelledby="nav-steps-label">
         {steps.map((n) => <li key={n.key}>{item(n)}</li>)}
       </ol>
+      {done && <p className="nav-legend"><i aria-hidden /> 시작한 단계 (완료 아님)</p>}
       <div className="nav-sep" role="separator" />
       {NAV.filter((n) => !n.step && n.key !== 'home').map(item)}
     </nav>

@@ -123,16 +123,18 @@ export function Home() {
           <h3>연구 현황</h3>
           <span className="muted small">단계를 누르면 해당 화면으로 이동합니다</span>
         </div>
+        <p className="muted small status-note">‘시작함’은 그 단계에 저장된 결과가 있다는 뜻이며, 단계를 마쳤다는 판정은 아닙니다. 장별 완료는 챕터 집필에서 직접 표시합니다.</p>
         <ol className="status-steps">
           {status.map((x) => (
             <li key={x.key}>
-              <button className={`status-step ${x.done ? 'done' : ''}`} onClick={() => nav.go(x.key)}>
-                <span className="status-no" aria-hidden>{x.done ? '✓' : x.no}</span>
+              <button className={`status-step ${x.done ? 'started' : ''}`} onClick={() => nav.go(x.key)}>
+                <span className="status-no" aria-hidden>{x.no}</span>
                 <span className="status-text">
                   <b>{x.title}</b>
                   <span>{x.value}</span>
                 </span>
-                <span className="sr-only">{x.done ? ' (진행함)' : ' (아직 안 함)'}</span>
+                {x.done && <span className="status-tag">시작함</span>}
+                <span className="sr-only">{x.done ? ' (시작함)' : ' (아직 시작 안 함)'}</span>
               </button>
             </li>
           ))}

@@ -3004,6 +3004,7 @@ async function reattachPdfTests() {
   sidebarHeaderTests();
   chapterWorkspaceTests();
   screensRefineTests();
+  responsiveA11yTests();
   console.log(`\n${failed ? '실패' : '모두 통과'}: ${passed}건 통과, ${failed}건 실패`);
   process.exit(failed ? 1 : 0);
 })().catch((e) => {
@@ -3634,4 +3635,24 @@ function screensRefineTests() {
   const css = read('src/styles.css');
   const layer = css.slice(css.indexOf('DESIGN 05'));
   ok(!/#[0-9a-fA-F]{3,8}\b/.test(layer) && layer.includes('.compose-layout') && layer.includes('.login-card') && layer.includes('.pdf-toolbar') && layer.includes('.privacy'), '화면 정돈 층: 통합 집필·로그인·PDF 뷰어·개인정보처리방침 포함, 색은 토큰만');
+}
+
+
+/** 17-45. 반응형·접근성 마무리: 대비 · 시작 표시 · 저장 상태 · 헤더 높이 · 서랍 포커스 · 대체 배치 */
+function responsiveA11yTests() {
+  section('17-45. 반응형 · 접근성 마무리');
+  const read = (f: string) => readFileSync(join(process.cwd(), f), 'utf8');
+  const css = read('src/styles.css');
+  const hex = (name: string) => (css.match(new RegExp(`--${name}: (#[0-9a-f]{6})`)) ?? [])[1] ?? '';
+  const lum = (h: string) => { const c = [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) / 255).map((x) => (x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4)); return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]; };
+  const ratio = (a: string, b: string) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
+  ok(['gray-0', 'gray-25', 'gray-50', 'gray-100', 'blue-50'].every((bg) => ratio(hex('gray-500'), hex(bg)) >= 4.5), '보조 글자(gray-500)가 흰색·회색·연파랑 바탕에서 WCAG AA 4.5:1 이상');
+  ok(ratio(hex('blue-600'), hex('gray-0')) >= 4.5 && ratio(hex('gray-0'), hex('blue-800')) >= 4.5 && ratio(hex('red-700'), hex('red-50')) >= 4.5, '링크·주요 버튼·오류 알림 대비 4.5:1 이상');
+  const side = read('src/components/Sidebar.tsx');
+  ok(side.includes('시작함') && !side.includes("'✓'") && read('src/pages/Home.tsx').includes('단계를 마쳤다는 판정은 아닙니다'), '진행 표시는 ‘시작함’(완료로 보이지 않게 체크 대신 테두리), 뜻을 안내');
+  ok(read('src/components/TopBar.tsx').includes('className="save-text"') && css.includes('.save-status:not(.save-error) .save-text { position: absolute;'), '좁은 화면 저장 상태: 글자는 화면 읽기에 남김');
+  ok(read('src/components/TopBar.tsx').includes("setProperty('--topbar-h'") && css.includes('.doc-toolbar { top: var(--topbar-h, 59px); }') && !/--topbar-h: \d/.test(css), '집필 도구 막대는 실제 헤더 높이 아래 (고정값 덮어쓰기 없음)');
+  ok(side.includes('export function useDrawerFocus') && side.includes("e.key !== 'Tab'") && side.includes('opener.focus()') && read('src/App.tsx').includes('useDrawerFocus(') && read('src/components/GuestApp.tsx').includes('useDrawerFocus('), '서랍: 열면 안으로 포커스, Tab 순환, 닫으면 메뉴 버튼으로 복귀');
+  ok(css.includes('@supports not (container-type: inline-size)') && css.includes('prefers-reduced-motion') && !/\.hero[ .{-]/.test(css), '컨테이너 쿼리 미지원 대체 배치 · 움직임 줄이기 · 쓰지 않는 배너 스타일 정리');
+  ok(!read('src/components/GuestApp.tsx').includes('className="hero"') && read('src/components/GuestApp.tsx').includes('guest-head'), '로그인 전 소개 화면도 같은 머리말 구성');
 }
