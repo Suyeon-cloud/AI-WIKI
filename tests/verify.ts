@@ -3002,6 +3002,7 @@ async function reattachPdfTests() {
   privacyFinalTests();
   uiComponentTests();
   sidebarHeaderTests();
+  chapterWorkspaceTests();
   console.log(`\n${failed ? '실패' : '모두 통과'}: ${passed}건 통과, ${failed}건 실패`);
   process.exit(failed ? 1 : 0);
 })().catch((e) => {
@@ -3598,4 +3599,21 @@ function sidebarHeaderTests() {
   const top = read('src/components/TopBar.tsx');
   ok(top.includes('pendingSave') && top.includes('storageError') && top.includes('resumeSave') && top.includes('aria-label="현재 위치"'), '헤더: 실제 저장 상태 · 다시 시도 · 현재 위치');
   ok(top.includes('onClick={signOut}') && top.includes('nav.openSettings'), '헤더: 연결 설정 · 로그아웃 유지');
+}
+
+
+/** 17-43. 챕터 집필 화면: 목차 · 도구 막대 · 문서형 편집기 · 접이식 패널 · 집중 모드 (기존 기능 유지) */
+function chapterWorkspaceTests() {
+  section('17-43. 챕터 집필 화면 구성');
+  const read = (f: string) => readFileSync(join(process.cwd(), f), 'utf8');
+  const w = read('src/pages/Writing.tsx');
+  const ch = w.slice(w.indexOf('chapter-workspace'), w.indexOf('function SidePanel'));
+  ok(['writeChapter(chapter)', 'writeAll', 'ctrl.current?.abort()', 'setVersionsFor(chapter.id)', 'setChapter(chapter.id, { done:', 'setLength(Number', "pendingList('chapter')", 'setCompareId(d.id)', 'todo[chapter.id]'].every((k) => ch.includes(k)), '도구 막대·안내: AI 집필·빈 장·취소·이전 버전·작성 완료·분량·수정안 승인·확인 사항 유지');
+  ok(ch.includes('ref={editor.ref} onSelect={editor.remember}') && ch.includes('onChange={(e) => setChapter(chapter.id, { text: e.target.value })}') && (ch.match(/<textarea/g) ?? []).length === 1, '편집기는 하나, 기존 입력·커서 기억·자동 저장 경로 그대로');
+  ok(['<ChapterRecsCard', '<SynthesisLinkCard', '<FiguresCard', 'editor.insert(token', '<OutputList', "t.materialIds.includes(m.id)", 'insightId'].every((k) => ch.includes(k)), '보조 패널: 근거 자료·분석 연계·추천·표/그림(커서 위치 삽입)·집필 기록 유지');
+  ok(w.includes('<details className="side-panel"') && w.includes('닫아도 안의 내용은 그대로'), '접이식 패널은 details — 닫아도 내용(입력) 유지');
+  ok(w.includes("document.body.classList.toggle('writing-focus', focus)") && w.includes("!document.querySelector('.modal-back')") && w.includes('el.setSelectionRange(sel.start, sel.end') && w.includes("document.body.classList.remove('writing-focus')"), '집중 모드: 클래스만 바꿔 편집기 유지, 선택 영역 복원, Esc(창이 없을 때)·화면 이탈 시 해제');
+  const css = read('src/styles.css');
+  const layer = css.slice(css.indexOf('DESIGN 04'));
+  ok(/\.doc-editor \{[^}]*font-size: 16px; line-height: 1\.8/.test(layer) && layer.includes('760px') && layer.includes('@container main') && !/#[0-9a-fA-F]{3,8}\b/.test(layer), '문서형 편집기 16px·행간 1.8·읽기 폭 760px, 본문 폭 기준 다단 전환, 색은 토큰만');
 }
