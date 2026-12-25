@@ -39,6 +39,15 @@ function Workspace() {
   const [page, setPage] = useState<PageKey>(fromHash);
   const [dialog, setDialog] = useState<{ edit?: Project } | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  // 사이드바: 넓은 화면은 접기, 좁은 화면은 메뉴 버튼으로 여는 서랍 (화면 상태만, 저장하지 않음)
+  const [collapsed, setCollapsed] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setMenuOpen(false); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [menuOpen]);
 
   useEffect(() => {
     const onHash = () => setPage(fromHash());
@@ -47,6 +56,7 @@ function Workspace() {
   }, []);
 
   const go = useCallback((p: PageKey) => {
+    setMenuOpen(false);
     window.location.hash = p;
     setPage(p);
     document.querySelector('.main')?.scrollTo(0, 0);
@@ -65,10 +75,11 @@ function Workspace() {
 
   return (
     <NavContext.Provider value={nav}>
-      <div className="app">
-        <Sidebar page={page} onNavigate={go} />
+      <div className={`app ${collapsed ? 'side-collapsed' : ''}`}>
+        <Sidebar page={page} onNavigate={go} collapsed={collapsed} onToggle={() => setCollapsed((v) => !v)} open={menuOpen} onClose={() => setMenuOpen(false)} />
+        {menuOpen && <div className="side-scrim" onClick={() => setMenuOpen(false)} aria-hidden />}
         <main className="main">
-          <TopBar />
+          <TopBar page={page} onMenu={() => setMenuOpen(true)} menuOpen={menuOpen} />
           <div className="main-inner">
             {page === 'home' && <Home />}
             {page === 'design' && <Design />}

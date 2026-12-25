@@ -3,6 +3,7 @@ import { useStore, useProject } from '../store';
 import { useNav } from '../components/ProjectDialog';
 import { useConnections } from '../components/Sidebar';
 import { hasMyView } from '../types';
+import { stepProgress } from '../lib/progress';
 
 /** 동작 흐름도: 프로젝트 → 자료 수집 → 라이브러리 → AI 분석 → 참고문헌 → AI 집필 → HWPX 출력·저장, 아래는 외부 저장소 */
 export function FlowDiagram({ go }: { go: (p: PageKey) => void }) {
@@ -52,6 +53,7 @@ export function Home() {
   const { project, materials, outputs, thesis } = useProject();
   const nav = useNav();
   const c = useConnections();
+  const steps = stepProgress({ project, materials, outputs, thesis });
 
   const checks: { done: boolean; title: string; desc: string; action: string; run: () => void }[] = [
     {
@@ -62,12 +64,12 @@ export function Home() {
       run: nav.openSettings,
     },
     { done: !!project, title: '연구 프로젝트 만들기', desc: '논문 주제 = 라이브러리 폴더 = Obsidian/Drive 폴더', action: '만들기', run: nav.newProject },
-    { done: !!project?.overview.trim() && !!project?.defaultView.trim(), title: '연구 설계', desc: '연구 주제·목적·문제와 나의 기본 관점, 논문 목차 정하기', action: '설계', run: () => nav.go('design') },
-    { done: materials.length > 0, title: '자료 모으기', desc: 'KCI에서 검색하거나 논문 PDF를 넣으면 초록·서지 자동 정리', action: '자료 수집 · 조사', run: () => nav.go('collect') },
+    { done: steps.design, title: '연구 설계', desc: '연구 주제·목적·문제와 나의 기본 관점, 논문 목차 정하기', action: '설계', run: () => nav.go('design') },
+    { done: steps.collect, title: '자료 모으기', desc: 'KCI에서 검색하거나 논문 PDF를 넣으면 초록·서지 자동 정리', action: '자료 수집 · 조사', run: () => nav.go('collect') },
     { done: materials.some(hasMyView), title: '나의 관점 기록', desc: '자료마다 내 해석을 직접 적기 (AI가 대신 쓰지 않음)', action: '라이브러리', run: () => nav.go('library') },
-    { done: outputs.some((o) => o.kind === '전체 분석' || o.kind === '종합 분석'), title: '자료 분석', desc: '모은 자료를 분류하고 개별·종합 분석으로 쟁점·공백·인사이트 도출', action: '자료 분석', run: () => nav.go('analysis') },
-    { done: !!thesis?.chapters.some((ch) => ch.text.trim()), title: '챕터 집필', desc: '목차에 따라 근거 자료로 장별 원고 작성', action: '챕터 집필', run: () => nav.go('writing') },
-    { done: !!thesis?.abstractKo.trim(), title: '통합 집필 → HWPX', desc: '초록·참고문헌·인용을 점검하고 학위논문 HWPX 출력', action: '통합 집필', run: () => nav.go('compose') },
+    { done: steps.analysis, title: '자료 분석', desc: '모은 자료를 분류하고 개별·종합 분석으로 쟁점·공백·인사이트 도출', action: '자료 분석', run: () => nav.go('analysis') },
+    { done: steps.writing, title: '챕터 집필', desc: '목차에 따라 근거 자료로 장별 원고 작성', action: '챕터 집필', run: () => nav.go('writing') },
+    { done: steps.compose, title: '통합 집필 → HWPX', desc: '초록·참고문헌·인용을 점검하고 학위논문 HWPX 출력', action: '통합 집필', run: () => nav.go('compose') },
   ];
   const doneCount = checks.filter((x) => x.done).length;
 

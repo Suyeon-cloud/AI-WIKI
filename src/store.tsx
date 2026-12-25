@@ -210,6 +210,9 @@ interface Ctx {
   saveBlocked: boolean;
   /** 사용자가 현재 상태로 저장을 재개 (읽지 못한 원본을 덮어씀) */
   resumeSave: () => void;
+  /** 마지막으로 서버 저장을 마친 시각 (표시용) */
+  savedAt: string | null;
+  saveMode: 'legacy' | 'split';
 }
 
 const StoreContext = createContext<Ctx | null>(null);
@@ -317,15 +320,13 @@ function CloudStore({ children, engine, boot }: { children: ReactNode; engine: C
     return () => clearTimeout(timer);
   }, [loop, state, edits, retry]);
   const backup = () => downloadFile(`ai-wiki-backup-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(buildBackup(state), null, 2), 'application/json');
-  return <StoreContext.Provider value={{ state, dispatch, toast, toasts, storageError, pendingSave, saveBlocked: !!storageError, resumeSave }}>
-    <div className={`cloud-save-banner ${storageError ? 'cloud-save-error' : pendingSave ? 'cloud-save-pending' : 'cloud-save-done'}`} role={storageError ? 'alert' : 'status'}>
-      {storageError ? <>
-        <b>저장 실패: 최근 변경 내용은 서버에 저장되지 않았습니다.</b> {storageError}
-        <br />변경 내용은 이 브라우저의 복구 사본에 남아 있으며 자동으로 지우지 않습니다. 새로고침하거나 창을 닫기 전에 "현재 내용 백업"을 받아 두세요.
-        <br /><button className="btn btn-sm" onClick={backup}>현재 내용 백업</button> <button className="btn btn-sm" onClick={resumeSave}>저장 다시 시도</button>
-      </> : pendingSave ? <><b>저장 중…</b> 완료 표시 전에 새로고침하거나 창을 닫으면 이번 변경은 서버에 저장되지 않습니다.</>
-        : <><b>저장 완료</b> 내 계정의 Supabase에 저장됨{engine.mode === 'split' && ' (변경분 저장)'}{savedAt && ` · ${savedAt}`}</>}
-    </div>
+  return <StoreContext.Provider value={{ state, dispatch, toast, toasts, storageError, pendingSave, saveBlocked: !!storageError, resumeSave, savedAt, saveMode: engine.mode }}>
+    {/* 저장 중·저장됨은 헤더의 저장 상태에 표시하고, 실패만 백업·다시 시도 안내를 띄운다 */}
+    {storageError && <div className="cloud-save-banner cloud-save-error" role="alert">
+      <b>저장 실패: 최근 변경 내용은 서버에 저장되지 않았습니다.</b> {storageError}
+      <br />변경 내용은 이 브라우저의 복구 사본에 남아 있으며 자동으로 지우지 않습니다. 새로고침하거나 창을 닫기 전에 "현재 내용 백업"을 받아 두세요.
+      <br /><button className="btn btn-sm" onClick={backup}>현재 내용 백업</button> <button className="btn btn-sm" onClick={resumeSave}>저장 다시 시도</button>
+    </div>}
     {children}
   </StoreContext.Provider>;
 }

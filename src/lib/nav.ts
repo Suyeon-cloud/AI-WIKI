@@ -25,3 +25,11 @@ export const pageOfHash = (hash: string): PageKey => {
 
 /** 메뉴에서 켜 둘 항목 (라이브러리·서지정보는 자료 수집·조사, 예전 대시보드는 연구 설정) */
 export const navKeyOf = (p: PageKey): PageKey => (p === 'library' || p === 'references' ? 'collect' : p === 'dashboard' ? 'settings' : p);
+
+/** 헤더에 보일 현재 위치 (예: 연구 절차 › 2 자료 수집 · 조사 › 라이브러리) */
+export function crumbOf(p: PageKey): { group?: string; step?: number; label: string; sub?: string } {
+  if (p === 'privacy') return { label: '개인정보처리방침' };
+  const n = NAV.find((x) => x.key === navKeyOf(p))!;
+  const sub = p === 'library' ? '라이브러리' : p === 'references' ? '서지정보' : p === 'dashboard' ? '프로젝트 목록' : undefined;
+  return { ...(n.step ? { group: '연구 절차', step: n.step } : {}), label: n.label, ...(sub ? { sub } : {}) };
+}

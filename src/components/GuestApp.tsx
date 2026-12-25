@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { PageKey } from '../types';
-import { NAV, navKeyOf, pageFromHash } from './Sidebar';
+import { Brand, pageFromHash, SideNav } from './Sidebar';
+import { Crumb } from './TopBar';
 import { Card, PageHeader } from './ui';
 import { Footer } from './Footer';
 import { Privacy } from '../pages/Privacy';
@@ -75,7 +76,15 @@ export function GuestApp({ errorMessage }: { errorMessage?: string | null }) {
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);
   }, []);
+  const [menuOpen, setMenuOpen] = useState(false);
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setMenuOpen(false); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [menuOpen]);
   const go = useCallback((p: PageKey) => {
+    setMenuOpen(false);
     window.location.hash = p;
     setPage(p);
     document.querySelector('.main')?.scrollTo(0, 0);
@@ -83,32 +92,23 @@ export function GuestApp({ errorMessage }: { errorMessage?: string | null }) {
 
   return (
     <div className="app">
-      <aside className="sidebar">
-        <div className="brand">
-          <div className="brand-mark">AI</div>
-          <div>
-            <div className="brand-name">AI WIKI</div>
-            <div className="brand-sub">논문 연구 워크스페이스</div>
-          </div>
-        </div>
+      <aside className={`sidebar ${menuOpen ? 'open' : ''}`} id="app-sidebar" aria-label="사이드바">
+        <Brand onClose={() => setMenuOpen(false)} />
         <div className="project-box guest-box">
           <div className="project-label">로그인 전 둘러보기</div>
           <p className="guest-box-text">기능 소개만 볼 수 있습니다. 자료 수집·분석·집필은 오른쪽 위에서 로그인한 뒤 이용하세요.</p>
         </div>
-        <nav className="nav">
-          {NAV.map((n) => (
-            <button key={n.key} className={`nav-item ${navKeyOf(page) === n.key ? 'active' : ''}`} onClick={() => go(n.key)}>
-              <span className="nav-icon" aria-hidden>{n.step ?? n.icon}</span>
-              {n.label}
-            </button>
-          ))}
-        </nav>
+        <SideNav page={page} go={go} />
         <div className="sidebar-foot"><p>{LOGIN_NOTE}</p></div>
       </aside>
+      {menuOpen && <div className="side-scrim" onClick={() => setMenuOpen(false)} aria-hidden />}
       <main className="main">
-        <div className="topbar">
-          <GoogleLoginButton label="로그인" className="login-google-inline" errorMessage={errorMessage} />
-        </div>
+        <header className="topbar">
+          <Crumb page={page} onMenu={() => setMenuOpen(true)} menuOpen={menuOpen} />
+          <div className="topbar-right">
+            <GoogleLoginButton label="로그인" className="login-google-inline" errorMessage={errorMessage} />
+          </div>
+        </header>
         <div className="main-inner">
           {page === 'home' ? <GuestHome go={go} /> : page === 'privacy' ? <Privacy /> : <GuestGuide page={page} />}
         </div>

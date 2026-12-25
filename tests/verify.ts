@@ -3001,6 +3001,7 @@ async function reattachPdfTests() {
   releasePrepTests();
   privacyFinalTests();
   uiComponentTests();
+  sidebarHeaderTests();
   console.log(`\n${failed ? '실패' : '모두 통과'}: ${passed}건 통과, ${failed}건 실패`);
   process.exit(failed ? 1 : 0);
 })().catch((e) => {
@@ -3578,4 +3579,23 @@ function uiComponentTests() {
   const css = read('src/styles.css');
   const layer = css.slice(css.indexOf('DESIGN 02'));
   ok(layer.includes(':focus-visible') && layer.includes('prefers-reduced-motion') && layer.includes('.chapter-tabs button') && !/#[0-9a-fA-F]{3,8}\b/.test(layer), '컴포넌트 층: 포커스 표시 · 움직임 줄이기 · 장 선택 버튼 스타일 · 색은 토큰만');
+}
+
+
+/** 17-42. 사이드바·헤더: 메뉴 순서 · aria-current · 실제 데이터 진행 표시 · 저장 상태 연동 */
+function sidebarHeaderTests() {
+  section('17-42. 사이드바 · 헤더');
+  const read = (f: string) => readFileSync(join(process.cwd(), f), 'utf8');
+  const nav = read('src/lib/nav.ts');
+  ok(/key: 'home'[\s\S]*key: 'design'[\s\S]*key: 'collect'[\s\S]*key: 'analysis'[\s\S]*key: 'writing'[\s\S]*key: 'compose'[\s\S]*key: 'settings'/.test(nav), '메뉴 순서 유지: 시작하기 → 5단계 → 연구 설정');
+  const side = read('src/components/Sidebar.tsx');
+  ok(side.includes("aria-current={active ? 'page' : undefined}") && side.includes('<ol className="nav-steps"'), '현재 메뉴 aria-current, 5단계는 순서 목록');
+  ok(side.includes('stepProgress({ project, materials, outputs, thesis })') && read('src/pages/Home.tsx').includes('stepProgress({ project, materials, outputs, thesis })'), '진행 표시는 시작하기 체크리스트와 같은 실제 데이터 기준');
+  const prog = read('src/lib/progress.ts');
+  ok(['overview.trim()', 'materials.length > 0', "'종합 분석'", 'ch.text.trim()', 'abstractKo.trim()'].every((k) => prog.includes(k)), '진행 판정 기준 (개요·관점 / 자료 / 분석 결과 / 장 본문 / 국문초록)');
+  const store = read('src/store.tsx');
+  ok(store.includes('{storageError && <div className="cloud-save-banner cloud-save-error" role="alert">') && store.includes('저장 다시 시도') && store.includes('현재 내용 백업') && !store.includes('cloud-save-done'), '저장 알림: 실패할 때만 배너(백업·다시 시도 유지), 저장 중·완료는 헤더');
+  const top = read('src/components/TopBar.tsx');
+  ok(top.includes('pendingSave') && top.includes('storageError') && top.includes('resumeSave') && top.includes('aria-label="현재 위치"'), '헤더: 실제 저장 상태 · 다시 시도 · 현재 위치');
+  ok(top.includes('onClick={signOut}') && top.includes('nav.openSettings'), '헤더: 연결 설정 · 로그아웃 유지');
 }
